@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Tidebound</title>
+    <meta
+      name="claude:search"
+      content="Tidebound is a 3D god game and island simulation played in the browser. You are the weather over a living archipelago: rain, heat, wind, light, storms and land. Villagers form beliefs from the signs they see, build boats, learn crafts and cross to other islands. A three-chapter story with a great tide, a drowned city, five bells and several endings. Similar in genre to Populous, From Dust or Black &amp; White. Teal sea, green islands, volumetric clouds."
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600&family=Young+Serif&display=swap"
+    />
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body class="pre veiled">
+    <canvas id="world" tabindex="0" aria-label="The islands. Drag to move, scroll to zoom."></canvas>
+
+    <div id="hud">
+      <div id="labels"></div>
+      <div id="floats" aria-hidden="true"></div>
+      <div id="point" hidden>
+        <svg viewBox="0 0 40 52"><path d="M20 4v34M7 27l13 14 13-14" /></svg>
+      </div>
+
+      <header id="top">
+        <svg id="dial" viewBox="0 0 44 44" aria-hidden="true">
+          <circle cx="22" cy="22" r="20" class="sky" />
+          <path d="M2.5 24a20 20 0 0039 0z" class="sea" />
+          <circle class="orb" r="5" />
+        </svg>
+        <div>
+          <b id="season">Spring, year 1</b><span id="until"></span>
+          <div id="counts"></div>
+        </div>
+      </header>
+
+      <div id="goals"></div>
+      <div id="news" role="status" hidden></div>
+      <div id="say" aria-live="polite"></div>
+      <div id="hush" role="status" hidden>
+        <svg viewBox="0 0 44 44" aria-hidden="true">
+          <circle cx="22" cy="22" r="19" />
+          <circle cx="22" cy="22" r="19" class="p" pathLength="1" />
+        </svg>
+        <p><b>Be still</b> Take your hands off the weather, and let them ring.</p>
+      </div>
+
+      <div id="clock" class="bar" role="group" aria-label="Time">
+        <button data-sp="0" aria-label="Pause">
+          <svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" /></svg></button
+        ><button data-sp="1" aria-label="Normal speed">1x</button><button data-sp="3" aria-label="Three times speed">3x</button
+        ><button data-sp="8" aria-label="Eight times speed">8x</button>
+        <button id="menuB" aria-label="Menu">
+          <svg viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+        </button>
+      </div>
+      <div id="mapbox"><canvas id="map" aria-label="Map. Click to go somewhere."></canvas></div>
+      <nav id="rail" aria-label="Panels">
+        <button data-tab="log">Chronicle</button><button data-tab="creed">Beliefs</button
+        ><button data-tab="codex">Discoveries</button><button data-tab="story">Story</button><button id="mapB">Map</button>
+      </nav>
+
+      <aside id="side" aria-label="Details">
+        <div class="tabs">
+          <button data-tab="log">Chronicle</button><button data-tab="creed">Beliefs</button
+          ><button data-tab="codex">Discoveries</button><button data-tab="story">Story</button
+          ><button id="shut" aria-label="Close panel">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+          </button>
+        </div>
+        <div id="panel"></div>
+      </aside>
+
+      <button
+        id="staff"
+        aria-pressed="false"
+        aria-label="Show everything below the red line"
+        title="Show everything below the red line (L)"
+      >
+        <svg aria-hidden="true"></svg>
+      </button>
+      <div id="feed">
+        <div id="alerts"></div>
+        <button id="speech"></button>
+      </div>
+
+      <footer id="dock">
+        <div id="sway"><i></i><span>Sway</span><span class="ink" aria-hidden="true">Sway</span></div>
+        <div id="tools" class="bar" role="group" aria-label="Tools"></div>
+      </footer>
+
+      <div id="lesson" role="dialog" aria-label="Tutorial" hidden>
+        <span class="n"></span>
+        <p aria-live="polite"></p>
+        <span class="prog"><i></i></span>
+        <div class="btns"><button class="skip">Skip tutorial</button><button class="next">Next</button></div>
+      </div>
+    </div>
+
+    <div id="film" hidden>
+      <i class="bar1"></i><i class="bar2"></i>
+      <div class="words" aria-live="polite">
+        <h2></h2>
+        <p></p>
+      </div>
+      <button>Skip</button>
+    </div>
+
+    <div id="veil" class="intro">
+      <main class="sheet" id="intro">
+        <h1>Tidebound</h1>
+        <p>You are the weather. Nine people have just landed on your islands, and the sea is not going to stay where it is.</p>
+        <p>
+          You can't speak to them. But whenever something strikes them as a sign, they decide what they did to deserve it, and
+          they teach it to their children.
+        </p>
+        <div id="load">
+          <span>Finding the islands</span><span class="prog"><i></i></span>
+        </div>
+        <div class="act" hidden>
+          <button id="resume" class="go" hidden>Continue your island</button><button id="begin" class="go">Begin the story</button
+          ><button id="quick">Begin without the tutorial</button>
+        </div>
+      </main>
+      <div class="sheet" id="menu" hidden>
+        <h2>Menu</h2>
+        <div class="act">
+          <button id="mBack" class="go">Back to the islands</button><button id="mTut">New islands, with the tutorial</button
+          ><button id="mOld" hidden>Your earlier islands</button>
+        </div>
+        <h3>Picture</h3>
+        <div class="opts" role="radiogroup" aria-label="Detail">
+          <label><input type="radio" name="q" value="auto" />Automatic</label
+          ><label><input type="radio" name="q" value="low" />Low</label
+          ><label><input type="radio" name="q" value="medium" />Medium</label
+          ><label><input type="radio" name="q" value="high" />High</label
+          ><label><input type="radio" name="q" value="ultra" />Ultra</label>
+        </div>
+        <h3>Sound</h3>
+        <div class="opts">
+          <label for="vol">Volume</label><input id="vol" type="range" min="0" max="1" step="0.05" /><label
+            ><input type="checkbox" id="mus" />Music</label
+          >
+        </div>
+        <h3>Controls</h3>
+        <ul>
+          <li>Drag to move, right-drag to turn, scroll to zoom. On a phone, pinch to zoom and twist to turn.</li>
+          <li>
+            Keys 1 to 9, 0 and - pick a tool. Space pauses. W A S D moves and Q E turns. L shows what lies below the red line, M
+            opens the map on small screens, and H hides everything but the world.
+          </li>
+          <li>
+            Hold a tool on the land to use it. Light and Bolt need one tap. For Wind and Swell, drag in the direction they should
+            go. Shift-drag moves the view with any tool.
+          </li>
+        </ul>
+        <h3>What leads to what</h3>
+        <ul>
+          <li>Rain soaks in, feeds fields and forests, and comes back out as springs.</li>
+          <li>Heating a full cloud makes a thunderstorm. Dry woods burn.</li>
+          <li>Wind carries clouds, seeds, fire and boats. Air forced up a slope drops its rain there.</li>
+          <li>Good signs on high ground teach people that high ground is safe. Bad signs on low ground do the same.</li>
+          <li>Hardship teaches crafts: floods teach stilts, hunger teaches granaries, gales teach mills.</li>
+        </ul>
+        <form id="mNew">
+          <label for="seed">Island number</label><input id="seed" inputmode="numeric" maxlength="9" autocomplete="off" /><button>
+            Start new islands
+          </button>
+        </form>
+      </div>
+      <div class="sheet" id="end" hidden>
+        <h2></h2>
+        <div id="endB"></div>
+        <div class="act"><button id="eGo" class="go">Stay and watch</button><button id="eNew">New islands</button></div>
+      </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+    <!-- the world, which also runs on its own in a worker -->
+    <script src="src/sim/world.js"></script>
+    <script src="src/sim/life.js"></script>
+    <script src="src/sim/people.js"></script>
+    <script src="src/sim/sea.js"></script>
+    <script src="src/sim/hands.js"></script>
+    <script src="src/sim/story.js"></script>
+    <script src="src/sim/adopt.js"></script>
+    <script src="src/sim/host.js"></script>
+    <!-- the picture -->
+    <script src="src/view/gl.js"></script>
+    <script src="src/view/land.js"></script>
+    <script src="src/view/sky.js"></script>
+    <script src="src/view/life.js"></script>
+    <script src="src/view/stage.js"></script>
+    <script src="src/view/gfx.js"></script>
+    <script src="src/view/view.js"></script>
+    <!-- sound and interface -->
+    <script src="src/sound.js"></script>
+    <script src="src/ui/portrait.js"></script>
+    <script src="src/ui/map.js"></script>
+    <script src="src/ui/panels.js"></script>
+    <script src="src/ui/cinema.js"></script>
+    <script src="src/ui/tutorial.js"></script>
+    <script src="src/ui/ui.js"></script>
+  </body>
+</html>
