@@ -6,7 +6,11 @@ The story has three chapters and several endings, and takes about 20 island year
 
 ![A village on a sandy bay, with forest and rock behind it and gulls over shallow teal water](docs/islands.jpg)
 
-## Run it
+## Play it
+
+**[vlmd99.github.io/tidebound](https://vlmd99.github.io/tidebound/)** runs in your browser, with nothing to install. It follows the `main` branch, so a push is online a minute or two later.
+
+## Run it yourself
 
 Open `index.html` in a browser, or run `npm start` (needs Node.js). There is no build step. three.js 0.160 and the fonts load from the web, so you need to be online.
 
