@@ -32,18 +32,25 @@
           to.add(m);
           return m;
         },
-        s = S.solid;
+        s = S.solid,
+        two = (near, far, limit) => {
+          const l = new S.Levels(near, far, limit);
+          l.each.forEach(m => add(m));
+          return l;
+        };
       this.rec = new Map();
       this.units = [];
       this.fires = [];
       this.burn = [];
       this.rings = [];
       this.floor = 0;
-      this.people = add(
+      this.people = two(
         s(S.personMesh(), 200, S.PERSON, { snow: 0, frag: 'if (vT > 15.5 && vT < 17.5) em = vec3(2.4, 1.35, .45) * vE;' }),
+        S.personMesh(1),
+        30,
       );
       const prog = { frag: S.HUT_F };
-      this.huts = [0, 1, 2].map(k => add(s(S.hutMesh(k), 90, S.HUT, prog)));
+      this.huts = [0, 1, 2].map(k => two(s(S.hutMesh(k), 90, S.HUT, prog), S.hutMesh(k, 1), 74));
       this.shrines = add(s(S.shrineMesh(), 16, S.SHRINE, { frag: 'if (vT > 2.5 && vT < 3.5) em = vec3(2.6, 1.4, .5) * vE;' }));
       this.stores = add(s(S.granaryMesh(), 16, S.MILL, prog));
       this.mills = add(s(S.millMesh(), 16, S.MILL, prog));
@@ -65,13 +72,13 @@
         ),
       );
       this.frames = add(s(S.frameMesh(), 8, 'q *= iQ.x;'));
-      this.deer = add(s(S.deerMesh(), 200, S.DEER, { snow: 0 }));
-      this.fox = add(s(S.foxMesh(), 30, S.FOX, { snow: 0 }));
+      this.deer = two(s(S.deerMesh(), 200, S.DEER, { snow: 0 }), S.deerMesh(1), 32);
+      this.fox = two(s(S.foxMesh(), 30, S.FOX, { snow: 0 }), S.foxMesh(1), 28);
       this.gulls = add(s(S.gullMesh(), 90, S.GULL, { snow: 0, side: T.DoubleSide }));
       this.boats = [0, 1].map(b => add(s(S.boatMesh(b), 24, S.BOAT, { snow: 0, side: T.DoubleSide })));
       this.wake = u(0);
       this.sleeper = add(s(S.sleeperGeo(), 1, S.SLEEPER, { snow: 0, frag: S.SLEEPER_F, uniforms: { uWake: this.wake } }));
-      this.big = [this.people, this.deer, this.fox].map(m => m.material.uniforms.uBig);
+      this.big = [this.people, this.deer, this.fox].map(l => l.near.material.uniforms.uBig);
       // soft things
       const W = gfx.waterU,
         quad = (P, I) => {
@@ -330,9 +337,8 @@
         B0 = b.people,
         m = this.pair(a, b, 'people', n),
         L = this.land,
-        [P, Q, C] = this.people.begin();
-      let o = 0,
-        cnt = 0;
+        G = this.people.begin();
+      let cnt = 0;
       const seats = this.seats || (this.seats = new Map());
       seats.clear();
       for (let i = 0; i < m.length && cnt < 200; i++) {
@@ -385,38 +391,40 @@
         }
         const flag = B0[q + 9],
           sc = age < 14 ? 0.5 + (age / 14) * 0.42 : 0.92 + hsh(id) * 0.14;
-        P[o] = x;
-        P[o + 1] = r.y;
-        P[o + 2] = z;
-        P[o + 3] = r.a;
-        Q[o] = sc;
-        Q[o + 1] = act < 0 ? 7 : act;
-        Q[o + 2] = r.ph;
-        Q[o + 3] = r.mv > 0.5 ? 1 : 0;
-        C[o] = B0[q + 7];
-        C[o + 1] = B0[q + 11];
-        C[o + 2] = B0[q + 12];
-        C[o + 3] = B0[q + 6] + 8 * ((flag & 15) + (age > 52 ? 16 : 0));
-        o += 4;
+        const w = G.put(this.gfx, x, r.y, z, 3);
+        if (w) {
+          const [P, Q, C] = w,
+            o = G.o;
+          P[o] = x;
+          P[o + 1] = r.y;
+          P[o + 2] = z;
+          P[o + 3] = r.a;
+          Q[o] = sc;
+          Q[o + 1] = act < 0 ? 7 : act;
+          Q[o + 2] = r.ph;
+          Q[o + 3] = r.mv > 0.5 ? 1 : 0;
+          C[o] = B0[q + 7];
+          C[o + 1] = B0[q + 11];
+          C[o + 2] = B0[q + 12];
+          C[o + 3] = B0[q + 6] + 8 * ((flag & 15) + (age > 52 ? 16 : 0));
+        }
         cnt++;
         V.push({ k: 'p', id, x, y: r.y + 0.35 * sc, z, s: 0.5, r });
         if (flag & 1 && Math.random() < dt * 5)
           this.emit(1, x, r.y + 0.5, z, { v: 0.15, up: 0.25, life: 2.2, size: 0.07, c: [0.3, 1.1, 1.3], a: 0.8 });
       }
-      this.people.k = cnt;
-      this.people.end();
+      G.end();
     }
     beasts(a, b, k, dt, V) {
-      for (const [key, mesh, d] of [
+      for (const [key, G, d] of [
         ['deer', this.deer, 'd'],
         ['fox', this.fox, 'f'],
       ]) {
         const A0 = a[key],
           B0 = b[key],
-          m = this.pair(a, b, key, 7),
-          [P, Q, C] = mesh.begin();
-        let o = 0;
-        for (let i = 0; i < m.length && i < mesh.userData.max; i++, o += 4) {
+          m = this.pair(a, b, key, 7);
+        G.begin();
+        for (let i = 0; i < m.length; i++) {
           const q = i * 7,
             j = m[i],
             id = B0[q];
@@ -429,6 +437,11 @@
           const y = this.land.hAt(x, z),
             r = this.get(id, x, z, y);
           this.walk(r, x, z, y, dt);
+          V.push({ k: d, id, x, y: r.y + 0.4, z, s: d === 'd' ? 0.5 : 0.35, r });
+          const w = G.put(this.gfx, x, r.y, z, 3);
+          if (!w) continue;
+          const [P, Q, C] = w,
+            o = G.o;
           P[o] = x;
           P[o + 1] = r.y;
           P[o + 2] = z;
@@ -441,10 +454,8 @@
           C[o + 1] = 0;
           C[o + 2] = B0[q + 6];
           C[o + 3] = hsh(id);
-          V.push({ k: d, id, x, y: r.y + 0.4, z, s: d === 'd' ? 0.5 : 0.35, r });
         }
-        mesh.k = Math.min(m.length, mesh.userData.max);
-        mesh.end();
+        G.end();
       }
     }
     sail(a, b, k, dt, V) {
@@ -523,9 +534,8 @@
     town(dt, b) {
       const L = this.land,
         t = this.time,
-        n = [0, 0, 0],
-        buf = this.huts.map(m => m.begin()),
         night = U.uNight.value;
+      this.huts.forEach(m => m.begin());
       this.live = this.live || new Set();
       const live = new Set();
       for (const [id, x, z, a, v, hp] of this.hut) {
@@ -538,22 +548,26 @@
         const vv = this.vmap && this.vmap.get(v),
           q = Math.floor(hsh(id + 9) * 3),
           s = hsh(id);
-        if (n[q] >= 90) continue;
-        const [P, Q, C] = buf[q],
-          o = n[q]++ * 4,
-          e = 1 - Math.pow(1 - r.g, 3);
-        P[o] = x;
-        P[o + 1] = y - 0.03;
-        P[o + 2] = z;
-        P[o + 3] = S.face(a);
-        Q[o] = 1.02 + s * 0.16;
-        Q[o + 1] = hp;
-        Q[o + 2] = vv && vv.stilts ? 1 : 0;
-        Q[o + 3] = s;
-        C[o] = vv ? vv.hue : 0;
-        C[o + 1] = smooth(0.2, 0.65, night - s * 0.3) * (vv && vv.pop ? 1 : 0);
-        C[o + 2] = e + Math.sin(e * Math.PI) * 0.08;
-        C[o + 3] = 0;
+        const G = this.huts[q],
+          at = G.put(this.gfx, x, y, z, 6),
+          up = vv && vv.stilts ? 1 : 0;
+        if (at) {
+          const [P, Q, C] = at,
+            o = G.o,
+            e = 1 - Math.pow(1 - r.g, 3);
+          P[o] = x;
+          P[o + 1] = y - 0.03;
+          P[o + 2] = z;
+          P[o + 3] = S.face(a);
+          Q[o] = 1.02 + s * 0.16;
+          Q[o + 1] = hp;
+          Q[o + 2] = up;
+          Q[o + 3] = s;
+          C[o] = vv ? vv.hue : 0;
+          C[o + 1] = smooth(0.2, 0.65, night - s * 0.3) * (vv && vv.pop ? 1 : 0);
+          C[o + 2] = e + Math.sin(e * Math.PI) * 0.08;
+          C[o + 3] = 0;
+        }
         if (
           vv &&
           vv.pop &&
@@ -561,11 +575,11 @@
           Math.random() < dt * (night > 0.5 ? 1.1 : 0.5) &&
           Math.abs(x - this.focus.x) + Math.abs(z - this.focus.z) < 90
         ) {
-          const c = Math.cos(P[o + 3]),
-            w = Math.sin(P[o + 3]),
+          const c = Math.cos(S.face(a)),
+            w = Math.sin(S.face(a)),
             ox = q === 1 ? 0.5 : -0.38,
             oz = q === 1 ? -0.24 : -0.22;
-          this.emit(0, x + (ox * c + oz * w) * 1.1, y + 1.75 + Q[o + 2] * 0.75, z + (oz * c - ox * w) * 1.1, {
+          this.emit(0, x + (ox * c + oz * w) * 1.1, y + 1.75 + up * 0.75, z + (oz * c - ox * w) * 1.1, {
             v: 0.05,
             up: 0.42,
             life: 4.5,
@@ -592,10 +606,7 @@
             });
         }
       this.live = live;
-      this.huts.forEach((m, i) => {
-        m.k = n[i];
-        m.end();
-      });
+      this.huts.forEach(m => m.end());
       const V = this.v,
         put = (m, key, fn) => {
           const [P, Q, C] = m.begin();

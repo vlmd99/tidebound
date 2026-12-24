@@ -108,6 +108,9 @@
     get speed() {
       return speed;
     },
+    get loaded() {
+      return loaded;
+    },
     get sheet() {
       return sheet;
     },
@@ -301,18 +304,19 @@
     speech.q.length = 0;
     hush();
     goalH = '';
-    loaded = true;
-    $('#load').hidden = true;
-    $('#intro .act').hidden = false;
     const v = { x: m.isles[0].x, z: m.isles[0].z };
     view.set({ ...v, dist: 128, pitch: 0.4, yaw: 0.7 });
-    if (waiting) {
+    warm.then(() => {
+      loaded = true;
+      $('#load').hidden = true;
+      $('#intro .act').hidden = false;
       const f = waiting;
       waiting = null;
-      f();
-    }
+      if (f) f();
+    });
   }
-  let keepReel = null,
+  let warm = null, // settles once the shaders are ready
+    keepReel = null,
     keepChron = null,
     waiting = null;
   const newSeed = () => 1 + Math.floor(Math.random() * 99999);
@@ -1715,24 +1719,46 @@
         : 'high';
   }
   function tier() {
-    const t = set.q === 'auto' ? guess() : set.q;
-    if (view.gfx.tier !== t) view.setTier(t);
+    change(set.q === 'auto' ? guess() : set.q);
     view.gfx.fixed = 0;
   }
-  const ORDER = ['low', 'medium', 'high'];
-  let easy = 0;
+  const ORDER = ['low', 'medium', 'high'],
+    sized = t => (set.size && set.size[t]) || [1, 0]; // the size of picture that ran smoothly last time
+  let easy = 0,
+    fell = null,
+    next = ''; // the quality level being made ready
+  function change(t, size = sized(t)) {
+    next = t;
+    return view.prep(t).then(() => {
+      if (next !== t) return;
+      next = '';
+      if (view.gfx.tier !== t) view.setTier(t, size);
+    });
+  }
   function tune(dt) {
-    if (g.TB_MANUAL || document.hidden || !playing) return;
-    view.gfx.pace(dt);
-    if (set.q !== 'auto') return;
-    if (view.gfx.slow > 3) {
-      const i = ORDER.indexOf(view.gfx.tier);
-      view.gfx.slow = 0;
-      if (i > 0) view.setTier(ORDER[i - 1]);
+    if (g.TB_MANUAL || document.hidden) return;
+    const x = view.gfx;
+    if (x.pace(dt)) {
+      set.size = { ...set.size, [x.tier]: [x.scale, x.pc.bad].map(q => +q.toFixed(3)) };
+      store.keep();
+    }
+    if (set.q !== 'auto' || next) return;
+    if (x.slow > 1) {
+      const { tier, ms } = x,
+        i = ORDER.indexOf(tier);
+      x.slow = 0;
       easy = -1e9;
-    } else if (view.gfx.scale >= 1 && view.gfx.ms < 9.5 && (easy += dt) > 20 && view.gfx.tier === 'medium') {
+      if (i > 0) change(ORDER[i - 1]).then(() => (fell = { from: tier, ms, t: 8 }));
+    } else if (fell && (fell.t -= dt) < 0) {
+      if (x.ms > fell.ms * 0.95) {
+        // no faster, so something else sets the pace, such as a battery saver. Then it may as well look good.
+        view.setTier(fell.from);
+        x.fixed = 1;
+      }
+      fell = null;
+    } else if (playing && x.scale >= 1 && x.ms < 9.5 && (easy += dt) > 20 && x.tier === 'medium') {
       easy = -1e9;
-      view.setTier('high');
+      change('high');
     }
   }
 
@@ -1872,12 +1898,14 @@
     };
     if (!g.THREE) return fail('The 3D library did not load. Check your connection and reload the page.');
     try {
-      view = G.view = new TB.View(cv, set.q === 'auto' ? guess() : set.q);
+      const t = set.q === 'auto' ? guess() : set.q;
+      view = G.view = new TB.View(cv, t, sized(t));
     } catch (e) {
       console.error(e);
       return fail('This browser could not start 3D graphics. Tidebound needs WebGL 2.');
     }
     if (still) view.shake = () => {};
+    warm = Promise.race([view.warm().catch(() => {}), new Promise(ok => setTimeout(ok, 15000))]);
     map = new TB.MiniMap($('#map'));
     film = G.film = new TB.Cinema(G);
     Object.assign(G, { setTool, setSpeed, select, fly, loop, start, open, close, map, event, alert, fresh, save, store });

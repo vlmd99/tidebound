@@ -46,7 +46,7 @@ async function load(text) {
     for (let i = 0; i < 600 && !test(); i++) await new Promise(done => setTimeout(done, 100));
     if (!test()) throw new Error(document.querySelector('#load').textContent || 'the game did not start');
   };
-  await until(() => window.TB && TB.game && TB.game.info && TB.game.S.villages.length);
+  await until(() => window.TB && TB.game && TB.game.loaded && TB.game.S.villages.length);
   const took = performance.now() / 1000;
   const data = JSON.parse(text, (k, v) =>
     v && v.b64 !== undefined ? new window[v.as](Uint8Array.from(atob(v.b64), c => c.charCodeAt(0)).buffer) : v,
@@ -54,7 +54,7 @@ async function load(text) {
   TB.game.info = null;
   TB.game.S.villages = [];
   TB.game.link.post({ k: 'load', data });
-  await until(() => TB.game.info && TB.game.S.villages.length);
+  await until(() => TB.game.info && TB.game.loaded && TB.game.S.villages.length);
   TB.game.start(false);
   return took;
 }
@@ -120,7 +120,6 @@ async function measure(seconds) {
   view.dayLock = undefined;
   setTier(out.chosen);
   gfx.fixed = 0;
-  gfx.bad = 0;
   view.set(views['the usual view']);
   await rest(16);
   out.auto = { tier: gfx.tier, scale: gfx.scale, size: `${gfx.w} x ${gfx.h}`, ...(await time(seconds)) };

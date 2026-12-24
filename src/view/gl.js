@@ -37,15 +37,10 @@
     tG1: u(null),
     tG2: u(null),
     tG3: u(null),
-    tAir0: u(null),
-    tAir1: u(null),
-    uAirMix: u(0),
+    tAir: u(null),
     tWind: u(null),
-    tW0: u(null),
-    tW1: u(null),
-    tF0: u(null),
-    tF1: u(null),
-    uWMix: u(0),
+    tWat: u(null),
+    tFlow: u(null),
     tNoise: u(null),
     tRip: u(null),
     tGlow: u(null),
@@ -60,12 +55,11 @@
     precision highp float;
     precision highp sampler2D;
     precision highp sampler2DShadow;
-    uniform float uTime, uFog, uNight, uClear, uSeason, uSea, uAirMix, uWMix, uGust, uFlick, uAsh, uShTexel, uShOn, uLine,
-        uLineOn;
+    uniform float uTime, uFog, uNight, uClear, uSeason, uSea, uGust, uFlick, uAsh, uShTexel, uShOn, uLine, uLineOn;
     uniform vec3 uCam, uSun, uSunCol, uSkyZ, uSkyH, uAmb, uAmbG, uGlowCol;
     uniform vec2 uWind, uDrift;
     uniform vec4 uLens, uPeer;
-    uniform sampler2D tLand, tG1, tG2, tG3, tAir0, tAir1, tWind, tW0, tW1, tF0, tF1, tNoise, tRip, tGlow;
+    uniform sampler2D tLand, tG1, tG2, tG3, tAir, tWind, tWat, tFlow, tNoise, tRip, tGlow;
     uniform sampler2DShadow tShadow;
     uniform mat4 uShadowM;
     #define SIZE ${N}.
@@ -73,11 +67,8 @@
     vec4 land(vec2 p) { return textureLod(tLand, cell(p), 0.); }
     // height, normal.x, normal.z, openness to the sky
     vec3 landN(vec4 l) { return normalize(vec3(l.y, 1., l.z)); }
-    vec4 airAt(vec2 p) {
-      vec2 q = (p * .5 + .5) / ${A}.;
-      return mix(textureLod(tAir0, q, 0.), textureLod(tAir1, q, 0.), uAirMix);
-    }
     // cloud, rain, mist, temperature
+    vec4 airAt(vec2 p) { return textureLod(tAir, (p * .5 + .5) / ${A}., 0.); }
     float tempAt(vec2 p) { return airAt(p).a * 63.75 - 24.; }
     float hash(vec2 p) {
       p = fract(p * vec2(123.34, 456.21));
@@ -85,14 +76,9 @@
       return fract(p.x * p.y);
     }
     float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(.06711056, .00583715)))); }
-    float waterRaw(sampler2D t, vec2 p) {
-      p = clamp(p, 0., SIZE - 1.001);
-      ivec2 i = ivec2(p);
-      vec2 f = fract(p);
-      return mix(mix(texelFetch(t, i, 0).r, texelFetch(t, i + ivec2(1, 0), 0).r, f.x), mix(texelFetch(t, i + ivec2(0, 1), 0).r,
-          texelFetch(t, i + ivec2(1), 0).r, f.x), f.y);
-    }
-    float waterAt(vec2 p) { return mix(waterRaw(tW0, p), waterRaw(tW1, p), uWMix); }
+    // how high the water stands, its slope along x and z, and how sharply it bends
+    vec4 water(vec2 p) { return textureLod(tWat, cell(clamp(p, 0., SIZE - 1.)), 0.); }
+    float waterAt(vec2 p) { return water(p).r; }
     vec3 skyCol(vec3 d) {
       float h = max(d.y, 0.), s = max(dot(d, uSun), 0.);
       vec3 c = mix(uSkyH, uSkyZ, 1. - exp(-h * 3.4));
@@ -106,20 +92,30 @@
       float c = airAt(p).r * 1.8;
       return 1. - .68 * smoothstep(.16, .8, c + (n - .5) * .35 * step(.05, c));
     }
+    vec3 shadowPos(vec3 w, vec3 n) { return (uShadowM * vec4(w + n * .06, 1.)).xyz - vec3(0., 0., .0009); }
+    // the gradients are given (as nothing) so that every driver may really skip this when it isn't needed
+    float shadowTap(vec2 p, float z) { return textureGrad(tShadow, vec3(p, z), vec2(0.), vec2(0.)); }
+    float shadowIn(vec2 p, float s) {
+      vec2 e = smoothstep(vec2(.5), vec2(.42), abs(p - .5));
+      return mix(1., s, e.x * e.y);
+    }
+    mat2 shadowTurn(float seed) {
+      float a = seed * 6.283, r = uShTexel * 1.7, c = cos(a) * r, s = sin(a) * r;
+      return mat2(c, s, -s, c);
+    }
     float shadowAt(vec3 w, vec3 n, float seed) {
-      if (uShOn < .5) return 1.;
-      vec3 q = (uShadowM * vec4(w + n * .06, 1.)).xyz;
-      if (q.x < 0. || q.y < 0. || q.x > 1. || q.y > 1. || q.z > 1.) return 1.;
-      float s = 0., a = seed * 6.283, r = uShTexel * 1.7;
-      mat2 m = mat2(cos(a), sin(a), -sin(a), cos(a));
-      q.z -= .0009;
-      s += texture(tShadow, vec3(q.xy + m * vec2(.2, .1) * r, q.z));
-      s += texture(tShadow, vec3(q.xy + m * vec2(-.75, .55) * r, q.z));
-      s += texture(tShadow, vec3(q.xy + m * vec2(.65, .85) * r, q.z));
-      s += texture(tShadow, vec3(q.xy + m * vec2(-.35, -.95) * r, q.z));
-      s += texture(tShadow, vec3(q.xy + m * vec2(.95, -.5) * r, q.z));
-      vec2 e = smoothstep(vec2(.5), vec2(.42), abs(q.xy - .5));
-      return mix(1., s * .2, e.x * e.y);
+      vec3 q = shadowPos(w, n);
+      if (uShOn < .5 || q.x < 0. || q.y < 0. || q.x > 1. || q.y > 1. || q.z > 1.) return 1.;
+      mat2 m = shadowTurn(seed);
+      float s = shadowTap(q.xy + m * vec2(.2, .1), q.z) + shadowTap(q.xy + m * vec2(-.75, .55), q.z) + shadowTap(q.xy + m * vec2(.65,
+          .85), q.z) + shadowTap(q.xy + m * vec2(-.35, -.95), q.z) + shadowTap(q.xy + m * vec2(.95, -.5), q.z);
+      return shadowIn(q.xy, s * .2);
+    }
+    // the same with fewer looks, for leaves and other rough things
+    float shadowSoft(vec3 q, float seed) {
+      if (uShOn < .5 || q.x < 0. || q.y < 0. || q.x > 1. || q.y > 1. || q.z > 1.) return 1.;
+      mat2 m = shadowTurn(seed);
+      return shadowIn(q.xy, (shadowTap(q.xy + m * vec2(.55, .3), q.z) + shadowTap(q.xy - m * vec2(.55, .3), q.z)) * .5);
     }
     vec3 ambient(vec3 n) { return mix(uAmbG, uAmb, n.y * .5 + .5); }
     vec3 glowAt(vec3 w) {
@@ -130,19 +126,21 @@
       float nl = dot(n, uSun), sh = nl > 0. ? shadowAt(w, n, seed) * cloudShade(w) : 0.;
       return alb * (uSunCol * max(nl, 0.) * sh + ambient(n) * ao + glowAt(w) * (.6 + .4 * n.y));
     }
-    vec3 lined(vec3 c, vec3 w) {
-      if (uLineOn < .01 || w.y > uLine || w.y < uSea - .15) return c;
-      float b = .5 + .5 * sin((w.y - uTime * .22) * 7.);
-      return mix(c, vec3(1., .13, .06) * (dot(c, vec3(.3, .5, .2)) * 1.5 + .03), uLineOn * (.46 + .2 * b));
-    }
     // everything the sea will take, washed red
-    vec3 fogged(vec3 c, vec3 w) {
+    float lineAt(vec3 w) {
+      if (uLineOn < .01 || w.y > uLine || w.y < uSea - .15) return 0.;
+      return uLineOn * (.56 + .1 * sin((w.y - uTime * .22) * 7.));
+    }
+    vec3 lined(vec3 c, vec3 w) { return mix(c, vec3(1., .13, .06) * (dot(c, vec3(.3, .5, .2)) * 1.5 + .03), lineAt(w)); }
+    vec4 fogAt(vec3 w) {
       vec3 v = w - uCam;
       float l = length(v);
       vec3 d = v / l;
-      float hz = exp(-max(w.y, 0.) * .035);
-      float f = 1. - exp(-pow(l * uFog, 1.35) * hz);
-      return mix(c, skyCol(vec3(d.x, abs(d.y) * .3 + .02, d.z)), f);
+      return vec4(skyCol(vec3(d.x, abs(d.y) * .3 + .02, d.z)), 1. - exp(-pow(l * uFog, 1.35) * exp(-max(w.y, 0.) * .035)));
+    }
+    vec3 fogged(vec3 c, vec3 w) {
+      vec4 f = fogAt(w);
+      return mix(c, f.rgb, f.a);
     }
   `;
 
@@ -170,6 +168,29 @@
       depthWrite: false,
       ...extra,
     });
+  }
+
+  const MIX = 'void main() { gl_FragColor = mix(texture(tA, vUv), texture(tB, vUv), uK); }';
+  /* Two states of the world and a mix of them, worked out once a frame so that nothing else has to look at both. */
+  class Blend {
+    constructor(w, h, type, frag) {
+      this.m = screenMat('uniform sampler2D tA, tB; uniform float uK;\n' + frag, { tA: u(null), tB: u(null), uK: u(0) });
+      this.out = new T.WebGLRenderTarget(w, h, {
+        type,
+        format: T.RGBAFormat,
+        minFilter: T.LinearFilter,
+        magFilter: T.LinearFilter,
+        depthBuffer: false,
+      });
+    }
+    run(gfx, a, b, k) {
+      const q = this.m.uniforms;
+      q.tA.value = a;
+      q.tB.value = b;
+      q.uK.value = k;
+      gfx.pass(this.m, this.out);
+      return this.out.texture;
+    }
   }
 
   /* ---------- procedural textures ---------- */
@@ -452,12 +473,14 @@
   }
 
   /* ---------- mesh builder: merges simple solids into one coloured, tagged geometry ---------- */
+  /* `fine` below 1 gives every round shape fewer sides, for things seen from far away. */
   const lin = h => {
     const c = new T.Color(h);
     return [c.r, c.g, c.b];
   };
   class Mesh {
-    constructor() {
+    constructor(fine = 1) {
+      this.fine = fine;
       this.p = [];
       this.n = [];
       this.c = [];
@@ -499,17 +522,23 @@
       else for (let k = 0; k < P.count; k++) this.i.push(k + b);
       return this;
     }
+    sides(s, least = 3) {
+      return Math.max(least, Math.round(s * this.fine));
+    }
     box(w, h, d) {
       return this.add(new T.BoxGeometry(w, h, d));
     }
     cyl(a, b, h, s = 8, open) {
-      return this.add(new T.CylinderGeometry(a, b, h, s, 1, !!open));
+      return this.add(new T.CylinderGeometry(a, b, h, this.sides(s), 1, !!open));
     }
-    cone(r, h, s = 8) {
-      return this.add(new T.ConeGeometry(r, h, s));
+    cone(r, h, s = 8, open) {
+      return this.add(new T.ConeGeometry(r, h, this.sides(s), 1, !!open));
     }
     ball(r, a = 10, b = 7) {
-      return this.add(new T.SphereGeometry(r, a, b));
+      return this.add(new T.SphereGeometry(r, this.sides(a, 4), this.sides(b)));
+    }
+    cap(r, a, b, to) {
+      return this.add(new T.SphereGeometry(r, this.sides(a, 5), this.sides(b), 0, TAU, 0, to));
     }
     rock(r) {
       return this.add(new T.IcosahedronGeometry(r, 0));
@@ -517,7 +546,7 @@
     lathe(pts, s = 10) {
       const q = new T.LatheGeometry(
         pts.map(e => new T.Vector2(e[0], e[1])),
-        s,
+        this.sides(s, 5),
       );
       return this.add(q);
     }
@@ -543,25 +572,26 @@
     m.frustumCulled = false;
     geo.instanceCount = 0;
     m.userData.max = max;
-    m.fill = (n, f) => {
-      n = Math.min(n, max);
-      for (let i = 0; i < n; i++) f(i, i * 4, ...at.map(a => a.array));
-      geo.instanceCount = n;
-      for (const a of at) {
-        a.needsUpdate = true;
-        a.updateRange && ((a.updateRange.offset = 0), (a.updateRange.count = n * 4));
-      }
-    };
+    const arrays = at.map(a => a.array);
     m.begin = () => {
       m.k = 0;
-      return at.map(a => a.array);
+      return arrays;
     };
+    // only the part that was written goes to the graphics card
     m.end = () => {
       geo.instanceCount = m.k;
-      for (const a of at) {
-        a.updateRange && ((a.updateRange.offset = 0), (a.updateRange.count = Math.max(4, m.k * 4)));
-        a.needsUpdate = true;
-      }
+      m.visible = m.k > 0;
+      if (m.k)
+        for (const a of at) {
+          a.clearUpdateRanges();
+          a.addUpdateRange(0, m.k * 4);
+          a.needsUpdate = true;
+        }
+    };
+    m.fill = (n, f) => {
+      m.k = Math.min(n, max);
+      for (let i = 0; i < m.k; i++) f(i, i * 4, ...arrays);
+      m.end();
     };
     return m;
   }
@@ -577,6 +607,8 @@
     cloudNoise,
     leafTexture,
     tex,
+    Blend,
+    MIX,
     Mesh,
     pool,
     lin,

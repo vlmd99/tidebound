@@ -4,7 +4,7 @@
   const TB = g.TB,
     T = g.THREE,
     { N, clamp } = TB,
-    { U, mat, screenMat, tex, rng, Mesh, pool, u } = TB.gl,
+    { U, mat, screenMat, tex, rng, Blend, MIX, pool, u } = TB.gl,
     NN = N * N,
     CH = 32,
     NC = N / CH,
@@ -90,27 +90,36 @@
   /* ---------- ground ---------- */
   const GROUND_V = /* glsl */ `
     attribute vec4 chunk;
-    varying vec3 vW;
-    varying float vSkirt;
+    varying vec3 vW, vGlow;
+    varying vec4 vFog, vAir;
     void main() {
       vec2 p = position.xz + chunk.xy;
       p = clamp(p, 0., SIZE - 1.);
       vec4 l = land(p);
-      vSkirt = position.y;
       vW = vec3(p.x, l.x + position.y, p.y);
+      // these change slowly from place to place, so the corners are enough
+      vFog = fogAt(vW);
+      vGlow = glowAt(vW);
+      vAir = airAt(p);
+      vAir.r = cloudShade(vW);
       gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.);
     }
   `;
   const GROUND_F = /* glsl */ `
-    varying vec3 vW;
-    varying float vSkirt;
-    uniform float uDetail;
-    vec4 tri(vec3 w, vec3 n, float f) {
+    varying vec3 vW, vGlow;
+    varying vec4 vFog, vAir;
+    float LOD = 0.; // how fine a grain this pixel can show. Given to every look at the noise, so that whatever isn't needed is really skipped
+    vec4 nz(vec2 p, float k) { return textureLod(tNoise, p, LOD + k); }
+    vec4 tri(vec3 w, vec3 n, float f, float k) {
       vec3 b = abs(n);
       b *= b;
       b *= b;
       b /= b.x + b.y + b.z;
-      return texture(tNoise, w.zy * f) * b.x + texture(tNoise, w.xz * f) * b.y + texture(tNoise, w.xy * f) * b.z;
+      vec4 c = vec4(0.);
+      if (b.x > .04) c += nz(w.zy * f, k) * b.x;
+      if (b.y > .04) c += nz(w.xz * f, k) * b.y;
+      if (b.z > .04) c += nz(w.xy * f, k) * b.z;
+      return c / (step(.04, b.x) * b.x + step(.04, b.y) * b.y + step(.04, b.z) * b.z);
     }
     // so that nothing smears down a cliff
     // stone: beds laid down flat, stains running down them, and cracks up close
@@ -119,16 +128,15 @@
       b *= b;
       b /= b.x + b.y + b.z;
       float al = w.x + w.z;
-      vec4 k = tri(w, n, .11);
-      float str = texture(tNoise, vec2(w.z * .15, w.y * .028)).r * b.x + texture(tNoise, vec2(w.x * .15, w.y * .028)).r * b.z +
-          .5 * b.y;
+      vec4 k = tri(w, n, .11, -3.18);
+      float str = nz(vec2(w.z * .15, w.y * .028), -3.3).r * b.x + nz(vec2(w.x * .15, w.y * .028), -3.3).r * b.z + .5 * b.y;
       float y = w.y + (k.r - .5) * 1.7;
-      vec4 bd = texture(tNoise, vec2(al * .012, y * .2));
+      vec4 bd = nz(vec2(al * .012, y * .2), -3.);
       float band = smoothstep(.4, .62, bd.r), seam = smoothstep(.06, 0., abs(bd.g - .5)) * (1. - b.y);
       vec3 c = mix(vec3(.125, .115, .11), vec3(.31, .285, .25), clamp(k.g * .55 + band * .32 + (str - .5) * .8 + .05, 0., 1.));
       c = mix(c, vec3(.2, .17, .125), n2.g * .3) * (1. - seam * .32);
       if (near > .01) {
-        float f = tri(w, n, .52).r, cr = texture(tNoise, vec2(al * .3, w.y * .09)).b;
+        float f = tri(w, n, .52, -.94).r, cr = nz(vec2(al * .3, w.y * .09), -2.2).b;
         c *= mix(1., (.8 + f * .4) * (1. - .5 * smoothstep(.04, 0., abs(cr - .5)) * smoothstep(.42, .6, k.b) * (1. - b.y)), near);
       }
       return c;
@@ -139,25 +147,32 @@
       vec3 n = landN(l);
       float slope = 1. - n.y, y = vW.y, dist = distance(vW, uCam);
       vec2 q = cell(p);
-      vec4 n1 = texture(tNoise, p * .0117), n2 = texture(tNoise, p * .053 + .3), n3 = texture(tNoise, p * .23 + .7);
+      vec3 px = dFdx(vW), py = dFdy(vW);
+      float pa = dot(px, px), pb = dot(py, py);
+      LOD = clamp(9. + .5 * log2(max(mix(min(pa, pb), max(pa, pb), .3), 1e-9)), 0., 9.5);
+      vec4 n1 = nz(p * .0117, -6.42), n2 = nz(p * .053 + .3, -4.24), n3 = nz(p * .23 + .7, -2.12);
       float near = smoothstep(70., 18., dist);
-      vec4 n4 = near > 0. ? texture(tNoise, p * .92) : vec4(.5);
+      vec4 n4 = vec4(.5);
+      if (near > 0.) n4 = nz(p * .92, -.12);
       vec2 jit = (n3.rg - .5) * 1.1 / SIZE;
-      vec4 g1 = texture(tG1, q + jit), g2 = texture(tG2, q + jit * .5), g3 = texture(tG3, q + jit);
+      vec4 g1 = textureLod(tG1, q + jit, 0.), g2 = textureLod(tG2, q + jit * .5, 0.), g3 = textureLod(tG3, q + jit, 0.);
       float cr = g2.b;
       // small bumps: noise used as height
       float amp = mix(.35, 1., clamp(slope * 2.2, 0., 1.));
       vec2 e = vec2(.35, 0.);
       float b0 = n3.r;
-      vec2 bump = vec2(texture(tNoise, (p + e) * .23 + .7).r - b0, texture(tNoise, (p + e.yx) * .23 + .7).r - b0) * -1.15 * amp;
+      vec2 bump = vec2(nz((p + e) * .23 + .7, -2.12).r - b0, nz((p + e.yx) * .23 + .7, -2.12).r - b0) * -1.15 * amp;
       float cliff = smoothstep(.1, .24, slope);
       if (cliff > .01) {
-        vec4 t3 = tri(vW * vec3(1., .36, 1.), n, .2);
+        vec4 t3 = tri(vW * vec3(1., .36, 1.), n, .2, -2.32);
         n3 = mix(n3, t3, cliff);
         bump = mix(bump, (t3.ba - .5) * 1.05, cliff);
       }
       if (near > 0.) bump += (n4.ba - .5) * .16 * near * amp;
-      float wet = g1.b, grass = g1.r, wood = g1.g, snow = g1.a, salt = g3.r, ty = tempAt(p);
+      // where trees step aside for the camera, the ground is lit as if they were not there
+      float open = uPeer.w * smoothstep(9., 4., distance(vW, uPeer.xyz));
+      float wet = g1.b, grass = g1.r, wood = g1.g * (1. - open * .8), snow = g1.a, salt = g3.r;
+      float ty = vAir.a * 63.75 - 24.;
       // soil, sand, grass, forest floor
       vec3 soil = mix(vec3(.25, .185, .115), vec3(.125, .09, .058), wet) * (.75 + n3.g * .5);
       soil = mix(soil, vec3(.3, .275, .235), smoothstep(.62, .8, n3.r + (n4.b - .5) * .3 * near) * .55 * (1. - cliff));
@@ -181,7 +196,8 @@
       // rock on steep and high ground
       float rk = smoothstep(.24, .4, slope + (n2.g - .5) * .16 + smoothstep(11., 19., y) * .16);
       rk = max(rk, cliff * (1. - cover) * .8);
-      vec3 rc = slope > .13 || y > 10. ? rock(vW, n, n2, near) : vec3(.2);
+      vec3 rc = vec3(.2);
+      if (slope > .13 || y > 10.) rc = rock(vW, n, n2, near);
       c = mix(c, rc, rk);
       // the sea floor, wet or bare
       float bed = clamp(smoothstep(.35, .7, salt) * smoothstep(1.2, .3, shore + n2.r * .5) + smoothstep(.1, -.4, shore), 0., 1.);
@@ -210,42 +226,42 @@
       c = mix(c, vec3(.3, .25, .18) * (.75 + n3.b * .5), wall * .55 * step(cr, .12));
       // burnt, wet, snowed on
       c = mix(c, vec3(.028, .025, .024) * (.7 + n3.r), smoothstep(.15, .7, g2.g + (n3.r - .5) * .4) * .9);
-      vec4 air = airAt(p);
       float w0 = waterAt(p), wash = smoothstep(.34 + n2.r * .18, .0, y - max(w0, uSea));
-      float damp = clamp(max(wash, max(air.g * 1.6, wet * .35)), 0., 1.);
+      float damp = clamp(max(wash, max(vAir.g * 1.6, wet * .35)), 0., 1.);
       c *= 1. - damp * .42;
       float sn = smoothstep(.1, .55, snow * (1.25 - slope * 1.9) + (n3.r - .5) * mix(.32, .12, cliff) + (n2.r - .5) * .2);
       c = mix(c, vec3(.82, .87, .93), sn);
       bump *= 1. - sn * .6;
       vec3 N3 = normalize(n + vec3(bump.x, 0., bump.y));
-      float seed = ign(gl_FragCoord.xy), ao = l.a * l.a * (.55 + .45 * smoothstep(1., .3, wood));
-      vec3 col = lit(c, N3, vW, ao, seed);
+      float ao = l.a * (.45 + .55 * l.a) * (.6 + .4 * smoothstep(1., .3, wood)), nl = max(dot(N3, uSun), 0.), deep = w0 - y;
+      float sh = nl > 0. || damp + sn + deep > .02 ? shadowAt(vW, n, ign(gl_FragCoord.xy)) : 0.;
+      sh = max(sh, open * g1.g * .7);
+      vec3 col = c * (uSunCol * nl * sh * vAir.r + ambient(N3) * ao + vGlow * (.6 + .4 * N3.y));
       // a wet or icy surface catches the sky
       vec3 v = normalize(uCam - vW), hv = normalize(v + uSun);
       float gl = damp * (1. - sn) * .3;
       if (gl + sn > .02) {
         float sp = pow(max(dot(N3, hv), 0.), mix(24., 90., gl)) * (gl * .8 + sn * .12);
-        col += uSunCol * sp * shadowAt(vW, n, seed) + skyCol(reflect(-v, N3)) * gl * pow(1. - max(dot(N3, v), 0.), 4.) * .5;
+        col += uSunCol * sp * sh + skyCol(reflect(-v, N3)) * gl * pow(1. - max(dot(N3, v), 0.), 4.) * .5;
       }
       // light bent by waves onto the bed
-      float deep = w0 - y;
       if (deep > .02) {
         float ct = uTime * .05;
         vec2 cp = p * .11;
-        float a = texture(tNoise, cp + vec2(ct, ct * .6)).b, b = texture(tNoise, cp * 1.31 - vec2(ct * .7, ct)).b;
+        float a = nz(cp + vec2(ct, ct * .6), -3.18).b, b = nz(cp * 1.31 - vec2(ct * .7, ct), -2.8).b;
         float ca = pow(1. - abs(a - b), 9.);
-        col += c * uSunCol * ca * .85 * smoothstep(130., 25., dist) * smoothstep(.02, .3, deep) * exp(-deep * .55) * shadowAt(vW,
-            n, seed) * max(uSun.y, 0.) * uClear;
+        col += c * uSunCol * ca * .85 * smoothstep(130., 25., dist) * smoothstep(.02, .3, deep) * exp(-deep * .55) * sh *
+            max(uSun.y, 0.) * uClear;
       }
       // fire and lava make their own light
       float lv = g3.g;
       if (lv > .02) {
-        float cr2 = texture(tNoise, p * .21 + vec2(uTime * .004, 0.)).b, hot = smoothstep(.1, .8, lv * 1.4 - cr2 * .75 + .2);
+        float cr2 = nz(p * .21 + vec2(uTime * .004, 0.), -2.25).b, hot = smoothstep(.1, .8, lv * 1.4 - cr2 * .75 + .2);
         col = mix(col * .4 + vec3(.012), vec3(4.2, .95, .12) * (.35 + hot * 1.7), hot * smoothstep(.02, .2, lv));
       }
       float fr = g2.r;
       if (fr > .03) {
-        float k = texture(tNoise, p * .4 + uTime * .09).r;
+        float k = nz(p * .4 + uTime * .09, -1.32).r;
         col += vec3(3., .8, .12) * smoothstep(.45, .9, fr * .6 + k * .6) * fr * uFlick;
       }
       col = lined(col, vW);
@@ -254,14 +270,27 @@
         float ln = smoothstep(aw, 0., dl) * uLineOn * step(-.4, shore);
         col = mix(col, vec3(1.5, .16, .07) * (.35 + .65 * uClear), ln * .9);
       }
-      gl_FragColor = vec4(fogged(col, vW), 1.);
+      gl_FragColor = vec4(mix(col, vFog.rgb, vFog.a), 1.);
     }
   `;
 
   /* ---------- water ---------- */
+  const WATER_MIX = /* glsl */ `
+    float h(ivec2 p) {
+      p = clamp(p, ivec2(0), ivec2(${N - 1}));
+      return mix(texelFetch(tA, p, 0).r, texelFetch(tB, p, 0).r, uK);
+    }
+    void main() {
+      ivec2 p = ivec2(gl_FragCoord.xy), x = ivec2(1, 0), z = ivec2(0, 1);
+      float c = h(p), l = h(p - x), r = h(p + x), d = h(p - z), u = h(p + z);
+      float bend = c * 4. - (l + r + d + u + h(p - 2 * x) + h(p + 2 * x) + h(p - 2 * z) + h(p + 2 * z)) * .5;
+      gl_FragColor = vec4(c, r - l, u - d, bend);
+    }
+  `;
   const WATER_V = /* glsl */ `
     attribute vec4 chunk;
-    varying vec3 vW;
+    varying vec3 vW, vGlow;
+    varying vec4 vFog, vAir;
     varying float vFar, vCrest;
     void main() {
       vec2 p = position.xz * chunk.z + chunk.xy;
@@ -276,11 +305,16 @@
       vCrest = s;
       y += s * k;
       vW = vec3(p.x, y, p.y);
+      vFog = fogAt(vW);
+      vGlow = glowAt(vW);
+      vAir = airAt(p);
+      vAir.a = cloudShade(vW);
       gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.);
     }
   `;
   const WATER_F = /* glsl */ `
-    varying vec3 vW;
+    varying vec3 vW, vGlow;
+    varying vec4 vFog, vAir;
     varying float vFar, vCrest;
     uniform sampler2D tScene, tDepth;
     uniform vec2 uRes, uNF;
@@ -290,18 +324,22 @@
       float z = d * 2. - 1.;
       return 2. * uNF.x * uNF.y / (uNF.y + uNF.x - z * (uNF.y - uNF.x));
     }
-    vec3 rip(vec2 p, vec2 v) {
+    float LOD = 0.; // how fine a grain this pixel can show
+    vec4 nz(vec2 p, float k) { return textureLod(tNoise, p, LOD + 1. + k); }
+    vec4 wv(vec2 p, float k) { return textureLod(tRip, p, LOD + k); }
+    vec2 rip(vec2 p, vec2 v) {
       // ripples carried by the current: two phases that hand over to each other
       float t = uTime * .55, a = fract(t), b = fract(t + .5), m = abs(a - .5) * 2.;
       vec2 s = p * .19;
-      vec4 x = texture(tRip, s - v * a * .32 + floor(t) * .37), y = texture(tRip, s - v * b * .32 + .5 + floor(t + .5) * .61),
-          z = texture(tRip, p * .043 + uDrift * .018), w = texture(tRip, p * .47 - uDrift * .05);
-      vec2 n = (mix(x.xy, y.xy, m) + z.zw * 1.35 + w.zw * .55 - 1.45) ;
-      return vec3(n, 0.);
+      return mix(wv(s - v * a * .32 + floor(t) * .37, -2.4).xy, wv(s - v * b * .32 + .5 + floor(t + .5) * .61, -2.4).xy, m) + wv(p *
+          .043 + uDrift * .018, -4.54).zw * 1.35 + wv(p * .47 - uDrift * .05, -1.09).zw * .55 - 1.45;
     }
     void main() {
       vec2 suv = gl_FragCoord.xy / uRes;
-      float mine = lz(gl_FragCoord.z), sd = lz(texture(tDepth, suv).r);
+      vec3 px = dFdx(vW), py = dFdy(vW);
+      float pa = dot(px, px), pb = dot(py, py);
+      LOD = clamp(8. + .5 * log2(max(mix(min(pa, pb), max(pa, pb), .5), 1e-9)), 0., 8.);
+      float mine = lz(gl_FragCoord.z), sd = lz(texelFetch(tDepth, ivec2(gl_FragCoord.xy), 0).r);
       if (sd < mine - .015) discard;
       float dist = distance(vW, uCam);
       vec2 p = vW.xz;
@@ -309,32 +347,38 @@
       vec4 l = far ? vec4(-9., 0., 0., 1.) : land(p);
       float eb = far ? 1. : smoothstep(20., 0., min(min(p.x, p.y), SIZE - 1. - max(p.x, p.y))), dep = mix(max(vW.y - l.x, 0.),
           9., eb);
-      vec4 fl = far ? vec4(.5, .5, 1., 1.) : mix(texture(tF0, cell(p)), texture(tF1, cell(p)), uWMix);
+      vec4 fl = vec4(.5, .5, 1., 1.), wt = vec4(0.), air = vAir, fog = vFog;
+      vec3 glow = vGlow;
+      if (far) { // the open sea is made of large pieces, whose corners say too little
+        fog = fogAt(vW);
+        glow = glowAt(vW);
+        air = airAt(p);
+        air.a = cloudShade(vW);
+      } else {
+        fl = textureLod(tFlow, cell(p), 0.);
+        wt = water(p);
+      }
       vec2 vel = (fl.xy - .502) * 5.;
       float speed = length(vel);
       vec3 v = normalize(uCam - vW);
       float calm = smoothstep(.0, .6, dep), storm = clamp(uGust * 1.6, .2, 1.4);
-      vec2 r = rip(p, vel).xy * (.16 + storm * .2 + min(speed, 2.) * .16) * mix(.5, 1., calm);
+      vec2 r = rip(p, vel) * (.16 + storm * .2 + min(speed, 2.) * .16) * mix(.5, 1., calm);
       r *= 1. / (1. + dist * .006);
-      if (!far) {
-        vec2 e = vec2(1., 0.);
-        vec2 gd = vec2(waterAt(p + e) - waterAt(p - e), waterAt(p + e.yx) - waterAt(p - e.yx));
-        r -= clamp(gd * .5, -.7, .7) * step(.03, dep);
-      }
+      r -= clamp(wt.yz * .5, -.7, .7) * step(.03, dep);
       vec3 n = normalize(vec3(r.x, 1., r.y));
       // look through it
       vec2 off = n.xz * min(.035, dep * .05) * vec2(uRes.y / uRes.x, 1.) * clamp(18. / dist, .15, 1.);
       vec2 ruv = clamp(suv + off, .001, .999);
-      float rd = lz(texture(tDepth, ruv).r);
+      float rd = lz(textureLod(tDepth, ruv, 0.).r);
       if (rd < mine) { ruv = suv; rd = sd; }
       float thick = max(rd - mine, 0.), col1 = min(thick, dep * 2.2 + .4);
       col1 = mix(col1, 30., eb);
-      vec3 bed = texture(tScene, ruv).rgb;
+      vec3 bed = textureLod(tScene, ruv, 0.).rgb;
       float sil = clamp(fl.z < .5 ? speed * .25 + .1 : 0., 0., .6);
       vec3 absb = mix(vec3(.62, .17, .13), vec3(.5, .34, .4), sil);
       vec3 tr = exp(-absb * col1 * .82);
       float up = max(uSun.y, 0.);
-      float shade = cloudShade(vW);
+      float shade = air.a;
       vec3 scat = mix(vec3(.012, .16, .19), vec3(.004, .045, .1), smoothstep(1., 6.5, dep)) + vec3(.06, .08, .05) * sil;
       vec3 body = scat * (uSunCol * (.25 + .75 * up) * (.45 + .55 * shade) + uAmb * .85);
       vec3 c = bed * tr + body * (1. - tr);
@@ -345,7 +389,6 @@
       vec3 rf = reflect(-v, n);
       rf.y = abs(rf.y);
       vec3 sky = skyCol(rf);
-      vec4 air = airAt(p);
       sky = mix(sky, uSkyH * .75, air.r * .5);
       if (uSSR > .5 && !far) {
         vec3 q = vW;
@@ -358,40 +401,42 @@
           vec4 cp = uProj * uViewM * vec4(q, 1.);
           huv = cp.xy / cp.w * .5 + .5;
           if (huv.x < 0. || huv.x > 1. || huv.y > 1. || huv.y < 0.) break;
-          float z = lz(texture(tDepth, huv).r);
+          float z = lz(textureLod(tDepth, huv, 0.).r);
           if (z < cp.w && z > cp.w - st * 2.4 - .3) { hit = true; break; }
         }
         if (hit) {
           float ed = smoothstep(0., .1, huv.x) * smoothstep(1., .9, huv.x) * smoothstep(1., .85, huv.y);
-          sky = mix(sky, texture(tScene, huv).rgb, ed * .9);
+          sky = mix(sky, textureLod(tScene, huv, 0.).rgb, ed * .9);
         }
       }
       c = mix(c, sky, fr * mix(.55, 1., smoothstep(0., .25, dep)));
-      float sh = shadowAt(vW, vec3(0., 1., 0.), ign(gl_FragCoord.xy)) * shade;
+      // glitter, not glare
       vec3 hv = normalize(v + uSun);
-      float gs = max(dot(n, hv), 0.);
-      float gt = mix(smoothstep(.6, .97, texture(tNoise, p * .83 + uTime * vec2(.021, -.017)).a), .22, smoothstep(40., 150.,
-          dist));
-      c += uSunCol * uClear * sh * (pow(gs, 420.) * (.5 + 7. * gt) + pow(gs, 60.) * .1) * mix(.35, 1., smoothstep(.15, 1.6,
-          dep)) * smoothstep(0., .2, dep); // glitter, not glare
-      // foam: along the shore, where rivers run hard, and on breaking crests
-      vec4 fn = texture(tNoise, p * .21 + uDrift * .02 - vel * .02), f2 = texture(tNoise, p * .055 + vec2(uTime * .006, 0.));
-      float lap = sin(uTime * .9 + f2.r * 9. + dep * 7.) * .5 + .5;
-      float edge = smoothstep(.5, .02, dep) * fl.z;
-      float shoal = exp(-dot(l.yz, l.yz) * 30.);
-      float foam = (smoothstep(.62, .95, edge * (.62 + lap * .4) + fn.r * .34) + smoothstep(.1, .0,
-          dep) * fl.z * .55 * smoothstep(.3, .6, fn.g)) * (1. - shoal * .72);
-      foam += smoothstep(1.15, 2.2, speed + fn.r * .8) * .7 * (1. - fl.z * .4) * smoothstep(.02, .12, dep);
-      foam += smoothstep(.62, .9, vCrest * .4 + storm * .34 + (fn.r - .5) * .7 + (f2.g - .5) * .3) * smoothstep(1.5, 4.,
-          dep) * smoothstep(.55, 1.1, storm);
-      if (!far) {
-        float cv = waterAt(p) * 4. - waterAt(p + vec2(1.5, 0.)) - waterAt(p - vec2(1.5, 0.)) - waterAt(p + vec2(0., 1.5)) -
-            waterAt(p - vec2(0., 1.5));
-        foam += smoothstep(.12, .5, cv + (fn.r - .5) * .2) * smoothstep(.1, .3, dep) * smoothstep(.25, .7, speed);
+      float gs = max(dot(n, hv), 0.), g60 = pow(gs, 60.), gt = 0., foam = 0.;
+      if (g60 > .002) {
+        gt = mix(smoothstep(.6, .97, nz(p * .83 + uTime * vec2(.021, -.017), -.27).a), .22, smoothstep(40., 150., dist));
+        gt = (pow(gs, 420.) * (.5 + 7. * gt) + g60 * .1) * mix(.35, 1., smoothstep(.15, 1.6, dep)) * smoothstep(0., .2, dep);
       }
-      foam = clamp(foam, 0., 1.) * (.55 + .45 * fn.g);
-      c = mix(c, vec3(.86, .92, .94) * (uSunCol * (.2 + .8 * up) * sh * .8 + uAmb), foam * .85);
-      c += glowAt(vW) * (.12 + fr);
+      // foam: along the shore, where rivers run hard, and on breaking crests
+      if (dep < .52 || speed > .25 || storm > .54) {
+        vec4 fn = nz(p * .21 + uDrift * .02 - vel * .02, -2.25), f2 = nz(p * .055 + vec2(uTime * .006, 0.), -4.18);
+        float lap = sin(uTime * .9 + f2.r * 9. + dep * 7.) * .5 + .5;
+        float edge = smoothstep(.5, .02, dep) * fl.z;
+        float shoal = exp(-dot(l.yz, l.yz) * 30.);
+        foam = (smoothstep(.62, .95, edge * (.62 + lap * .4) + fn.r * .34) + smoothstep(.1, .0,
+            dep) * fl.z * .55 * smoothstep(.3, .6, fn.g)) * (1. - shoal * .72);
+        foam += smoothstep(1.15, 2.2, speed + fn.r * .8) * .7 * (1. - fl.z * .4) * smoothstep(.02, .12, dep);
+        foam += smoothstep(.62, .9, vCrest * .4 + storm * .34 + (fn.r - .5) * .7 + (f2.g - .5) * .3) * smoothstep(1.5, 4.,
+            dep) * smoothstep(.55, 1.1, storm);
+        if (!far) foam += smoothstep(.12, .5, wt.w + (fn.r - .5) * .2) * smoothstep(.1, .3, dep) * smoothstep(.25, .7, speed);
+        foam = clamp(foam, 0., 1.) * (.55 + .45 * fn.g);
+      }
+      if (gt + foam > .001) {
+        float sh = shadowSoft(shadowPos(vW, vec3(0., 1., 0.)), ign(gl_FragCoord.xy)) * shade;
+        c += uSunCol * uClear * sh * gt;
+        c = mix(c, vec3(.86, .92, .94) * (uSunCol * (.2 + .8 * up) * sh * .8 + uAmb), foam * .85);
+      }
+      c += glow * (.12 + fr);
       if (air.g > .03) {
         vec2 cp = floor(p * 2.2);
         float t = fract(uTime * 1.4 + hash(cp));
@@ -401,12 +446,12 @@
       float a = smoothstep(.0, .05, dep + .012);
       c = mix(bed, c, a);
       if (dep < .001 && !far) discard;
-      gl_FragColor = vec4(fogged(c, vW), 1.);
+      gl_FragColor = vec4(mix(c, fog.rgb, fog.a), 1.);
     }
   `;
 
   /* ---------- grass ---------- */
-  function grassGeo() {
+  function grassGeo(plain) {
     const p = [],
       n = [],
       q = [],
@@ -425,11 +470,16 @@
         lx = (R() - 0.5) * 0.22,
         lz = (R() - 0.5) * 0.22,
         k = p.length / 3;
-      for (const [t, s] of [
-        [0, 1],
-        [0.5, 0.8],
-        [1, 0],
-      ]) {
+      for (const [t, s] of plain
+        ? [
+            [0, 1],
+            [1, 0],
+          ]
+        : [
+            [0, 1],
+            [0.5, 0.8],
+            [1, 0],
+          ]) {
         const y = h * t,
           bx = cx + lx * t * t,
           bz = cz + lz * t * t;
@@ -437,10 +487,11 @@
         if (t < 1) p.push(bx + dx * s, y, bz + dz * s);
         for (let e = 0; e < (t < 1 ? 2 : 1); e++) {
           n.push(-dz * 8, 0.8, dx * 8);
-          q.push(t, R());
+          q.push(t, 0);
         }
       }
-      id.push(k, k + 1, k + 2, k + 1, k + 3, k + 2, k + 2, k + 3, k + 4);
+      id.push(k, k + 1, k + 2);
+      if (!plain) id.push(k + 1, k + 3, k + 2, k + 2, k + 3, k + 4);
     }
     const G = new T.InstancedBufferGeometry();
     G.setAttribute('position', new T.Float32BufferAttribute(p, 3));
@@ -513,7 +564,7 @@
 
   /* ---------- trees ---------- */
   function treeGeo(kind, lod) {
-    // kind: 1 broadleaf, 2 pine, 3 mangrove, 4 palm, 5 blossom
+    // kind: 1 broadleaf, 2 pine, 3 mangrove, 4 palm, 5 blossom. lod: 0 close by, 1 further off, 2 far away
     const R = rng(kind * 31 + 5),
       P = [],
       Nn = [],
@@ -587,28 +638,32 @@
       L = lod ? 0.45 : 1;
     if (kind === 1 || kind === 5) {
       const s = kind === 5 ? 3 : 0;
-      tube([0, -0.2, 0], [0.06, 1.05, 0.03], 0.13, 0.08, lod ? 4 : 6);
+      tube([0, -0.2, 0], [0.06, 1.05, 0.03], 0.13, 0.08, [6, 4, 3][lod]);
       if (!lod) {
         tube([0.05, 0.8, 0], [0.5, 1.45, 0.2], 0.06, 0.025, 4);
         tube([0.05, 0.85, 0], [-0.42, 1.5, -0.22], 0.055, 0.025, 4);
       }
-      blob([0.04, 1.72, 0], 0.82, 0.68, Math.round(20 * L), lod ? 0.66 : 0.46, s);
-      blob([0.42, 1.42, 0.3], 0.48, 0.4, Math.round(9 * L), lod ? 0.52 : 0.38, s);
-      blob([-0.42, 1.5, -0.24], 0.5, 0.42, Math.round(9 * L), lod ? 0.52 : 0.38, s);
+      if (lod === 2) blob([0, 1.6, 0], 0.86, 0.62, 7, 0.88, s);
+      else {
+        blob([0.04, 1.72, 0], 0.82, 0.68, Math.round(20 * L), lod ? 0.66 : 0.46, s);
+        blob([0.42, 1.42, 0.3], 0.48, 0.4, Math.round(9 * L), lod ? 0.52 : 0.38, s);
+        blob([-0.42, 1.5, -0.24], 0.5, 0.42, Math.round(9 * L), lod ? 0.52 : 0.38, s);
+      }
     } else if (kind === 2) {
-      tube([0, -0.2, 0], [0, 2.5, 0], 0.1, 0.015, lod ? 3 : 5);
-      const tiers = lod ? 6 : 9;
+      if (lod < 2) tube([0, -0.2, 0], [0, 2.5, 0], 0.1, 0.015, lod ? 3 : 5);
+      const tiers = [9, 6, 4][lod];
       for (let k = 0; k < tiers; k++) {
         const f = k / (tiers - 1),
           y = 0.42 + f * 2.2,
           r = (1 - f) * 0.9 + 0.15,
-          m = lod ? 5 : 6;
+          m = [6, 5, 4][lod],
+          wide = lod === 2 ? 1.18 : 1;
         for (let e = 0; e < m; e++) {
           const a = (e / m) * TAU + k * 1.1 + R() * 0.3,
             d = [Math.cos(a), 0, Math.sin(a)],
             o = [d[0] * r * 0.5, y - r * 0.16, d[2] * r * 0.5],
-            ay = norm([d[0], -0.42, d[2]]).map(q => q * r * 0.62),
-            ax = [-d[2] * r * 0.6, 0, d[0] * r * 0.6];
+            ay = norm([d[0], -0.42, d[2]]).map(q => q * r * 0.62 * wide),
+            ax = [-d[2] * r * 0.6 * wide, 0, d[0] * r * 0.6 * wide];
           quad(
             o,
             ax,
@@ -621,19 +676,23 @@
         }
       }
       quad([0, 2.66, 0], [0.17, 0, 0], [0, -0.3, 0], [0, 1, 0.3], 1, 0.6, 1);
-      quad([0, 2.66, 0], [0, 0, 0.17], [0, -0.3, 0], [0.3, 1, 0], 1, 0.6, 1);
+      if (lod < 2) quad([0, 2.66, 0], [0, 0, 0.17], [0, -0.3, 0], [0.3, 1, 0], 1, 0.6, 1);
     } else if (kind === 3) {
-      for (let k = 0; k < (lod ? 3 : 6); k++) {
-        const a = (k / (lod ? 3 : 6)) * TAU;
+      const legs = [6, 3, 0][lod];
+      for (let k = 0; k < legs; k++) {
+        const a = (k / legs) * TAU;
         tube([Math.cos(a) * 0.42, -0.5, Math.sin(a) * 0.42], [0, 0.6, 0], 0.035, 0.05, 3);
       }
-      tube([0, 0.5, 0], [0.05, 1, 0], 0.07, 0.05, 4);
-      blob([0, 1.18, 0], 0.85, 0.4, Math.round(22 * L), lod ? 0.55 : 0.4, 0);
+      tube([0, lod === 2 ? -0.2 : 0.5, 0], [0.05, 1, 0], 0.07, 0.05, lod === 2 ? 3 : 4);
+      blob([0, 1.18, 0], 0.85, 0.4, [22, 10, 5][lod], [0.4, 0.55, 0.74][lod], 0);
     } else {
       const bend = [0.42, 0, 0.1];
-      tube([0, -0.2, 0], [0.14, 1.1, 0.03], 0.1, 0.075, lod ? 4 : 6);
-      tube([0.14, 1.1, 0.03], [bend[0], 2.3, bend[2]], 0.075, 0.06, lod ? 4 : 6);
-      const m = lod ? 7 : 11;
+      if (lod === 2) tube([0, -0.2, 0], [bend[0], 2.3, bend[2]], 0.1, 0.06, 3);
+      else {
+        tube([0, -0.2, 0], [0.14, 1.1, 0.03], 0.1, 0.075, lod ? 4 : 6);
+        tube([0.14, 1.1, 0.03], [bend[0], 2.3, bend[2]], 0.075, 0.06, lod ? 4 : 6);
+      }
+      const m = [11, 7, 5][lod];
       for (let k = 0; k < m; k++) {
         const a = (k / m) * TAU + R() * 0.3,
           d = [Math.cos(a), 0, Math.sin(a)],
@@ -659,15 +718,23 @@
     G.setIndex(I);
     return G;
   }
+  /* Leaves lie on top of each other many times over, so nearly everything about their light is worked out at the corners. */
   const TREE_V = /* glsl */ `
     attribute vec3 info;
     attribute vec4 inst;
-    varying vec3 vW, vN, vC;
+    uniform int uKind;
+    varying vec3 vW, vC, vSun, vAmb, vThru;
+    varying vec4 vFog, vK;
     varying vec2 vUv;
-    varying float vLeaf, vSh, vSnow;
+    varying float vLine;
+    #ifdef NEAR
+    varying vec3 vQ;
+    #else
+    varying float vS;
+    #endif
     void main() {
       vec2 p = inst.xy;
-      float s = inst.z, r = fract(inst.w), kd = float(KIND);
+      float s = inst.z, r = fract(inst.w), leaf = info.x;
       vec4 l = land(p), g1 = textureLod(tG1, cell(p), 0.), g2 = textureLod(tG2, cell(p), 0.);
       float a = r * 43.98, c = cos(a), w = sin(a);
       vec3 q = position;
@@ -682,85 +749,112 @@
       vec2 wd = (wv.xy - .502) * 2.65;
       float gust = textureLod(tNoise, p * .017 - uDrift * .05, 0.).r, sw = info.y * (.05 + length(wd) * .34) * (.4 + gust * 1.2);
       q.xz += normalize(wd + .001) * sw * (.7 + .3 * sin(uTime * 1.9 + a));
-      q += n * sin(uTime * 3.1 + position.x * 5. + a + position.y * 3.) * .018 * info.x * (1. + length(wd) * 2.);
+      q += n * sin(uTime * 3.1 + position.x * 5. + a + position.y * 3.) * .018 * leaf * (1. + length(wd) * 2.);
       q *= s;
-      vW = vec3(p.x, l.x, p.y) + q;
-      vN = n;
+      vec3 W = vec3(p.x, l.x, p.y) + q;
+      vW = W;
       vUv = uv;
-      vLeaf = info.x;
-      vSh = info.z;
-      float t = tempAt(p), bud = 1. - smoothstep(.88 + r * .08, .92 + r * .08, uSeason), au = smoothstep(.45 + r * .12, .62 +
-          r * .1, uSeason) * bud, wi = smoothstep(.74 + r * .03, .8 + r * .05, uSeason) * bud;
+      vK = vec4(leaf, 0., 0., 0.);
+    #ifdef DEPTH
+      W -= uSun * .12;
+      gl_Position = projectionMatrix * viewMatrix * vec4(W, 1.);
+    #else
+      gl_Position = projectionMatrix * viewMatrix * vec4(W, 1.);
+      // colour: the kind of tree, the season, and whether it has burnt
+      float bud = 1. - smoothstep(.88 + r * .08, .92 + r * .08, uSeason), au = smoothstep(.45 + r * .12, .62 + r * .1,
+          uSeason) * bud, wi = smoothstep(.74 + r * .03, .8 + r * .05, uSeason) * bud, mixed = fract(r * 5.3);
       vec3 lf;
-      if (KIND == 1) {
-        lf = mix(vec3(.045, .125, .022), vec3(.125, .215, .035), fract(r * 5.3));
+      if (uKind == 1) {
+        lf = mix(vec3(.045, .125, .022), vec3(.125, .215, .035), mixed);
         vec3 fall = r < .3 ? vec3(.62, .2, .04) : r < .7 ? vec3(.66, .38, .05) : vec3(.42, .13, .04);
         lf = mix(lf, fall, au * .92);
         lf = mix(lf, vec3(.24, .17, .1), wi * .75);
-      } else if (KIND == 2) { lf = mix(vec3(.025, .08, .042), vec3(.05, .12, .05), fract(r * 5.3)); } else if (KIND == 3) {
-        lf = mix(vec3(.065, .115, .042), vec3(.11, .165, .06), fract(r * 5.3));
-      } else if (KIND == 4) { lf = mix(vec3(.08, .18, .035), vec3(.17, .25, .055), fract(r * 5.3)); } else {
-        lf = mix(vec3(.85, .42, .5), vec3(.95, .68, .7), fract(r * 5.3));
+      } else if (uKind == 2) { lf = mix(vec3(.025, .08, .042), vec3(.05, .12, .05), mixed); } else if (uKind == 3) {
+        lf = mix(vec3(.065, .115, .042), vec3(.11, .165, .06), mixed);
+      } else if (uKind == 4) { lf = mix(vec3(.08, .18, .035), vec3(.17, .25, .055), mixed); } else {
+        lf = mix(vec3(.85, .42, .5), vec3(.95, .68, .7), mixed);
         lf = mix(lf, vec3(.2, .32, .08), smoothstep(.3, .4, uSeason) * .85);
       }
-      vec3 bark = KIND == 4 ? vec3(.3, .23, .15) : mix(vec3(.15, .1, .065), vec3(.24, .18, .12), r);
-      float burnt = smoothstep(.3, .8, g2.g);
-      vC = mix(mix(bark, lf, info.x), vec3(.03, .026, .024), burnt * .92);
-      vSnow = smoothstep(.1, .5, g1.a) * (1. - .4 * info.x * float(KIND == 1));
-    #ifdef DEPTH
-      vW -= uSun * .12;
+      vec3 bark = uKind == 4 ? vec3(.3, .23, .15) : mix(vec3(.15, .1, .065), vec3(.24, .18, .12), r);
+      vC = mix(mix(bark, lf, leaf), vec3(.03, .026, .024), smoothstep(.3, .8, g2.g) * .92);
+      // light: from the sun, from everywhere else, and through the leaf
+      n = normalize(n);
+      vec3 v = W - uCam;
+      float far = length(v), nl = dot(n, uSun), up = info.z;
+      v /= far;
+      vec3 sun = uSunCol * cloudShade(W);
+      vSun = sun * mix(max(nl, 0.), nl * .5 + .5, .3 * leaf);
+      vAmb = ambient(n) * mix(.35, 1., up * up) * (.6 + .4 * l.a) + glowAt(W) * .6;
+      vThru = vC * sun * leaf * pow(max(dot(v, uSun), 0.), 2.5) * .55;
+      vK = vec4(leaf, .62 + up * .5, smoothstep(.1, .5, g1.a) * (1. - .4 * leaf * float(uKind == 1)) * .86, n.y - .2);
+    #ifdef NEAR
+      vQ = shadowPos(W, n * 2.);
+    #else
+      vS = shadowAt(W, n * 2., r);
     #endif
-      gl_Position = projectionMatrix * viewMatrix * vec4(vW, 1.);
+      vFog = fogAt(W);
+      vLine = lineAt(vec3(W.x, l.x, W.z));
+    #endif
     }
   `;
   const TREE_F = /* glsl */ `
-    varying vec3 vW, vN, vC;
+    varying vec3 vW, vC, vSun, vAmb, vThru;
+    varying vec4 vFog, vK;
     varying vec2 vUv;
-    varying float vLeaf, vSh, vSnow;
+    varying float vLine;
+    #ifdef NEAR
+    varying vec3 vQ;
+    #else
+    varying float vS;
+    #endif
     uniform sampler2D tLeaf;
     void main() {
-      float gone = 0., a = 1., sh = 1.;
+      float a = 1., sh = 1., gone = 0., s, seed = ign(gl_FragCoord.xy);
       if (uPeer.w > .01) {
         // trees standing between you and what you are looking at step aside
-        vec3 ax = uPeer.xyz - uCam, r = vW - uCam;
+        vec3 ax = uPeer.xyz - uCam, o = vW - uCam;
         float L = length(ax);
         ax /= L;
-        float t = dot(r, ax), side = length(r - ax * t) / max(t, .1);
+        float t = dot(o, ax), side = length(o - ax * t) / max(t, .1);
         gone = uPeer.w * max(smoothstep(.95, .87, t / L) * smoothstep(.2, .14, side), smoothstep(5., 2.5, t));
         if (gone > .97) discard;
       }
-      if (vLeaf > .5) {
-        vec4 t = texture(tLeaf, vUv);
+      vec4 t = texture(tLeaf, vUv);
+      if (vK.x > .5) {
+    #ifdef SOFT
         float w = fwidth(t.a) * .8 + .02;
         a = smoothstep(.42 - w, .42 + w, t.a);
-        if (a < CUT) discard;
+        if (a < .05) discard;
+    #else
+        if (t.a < .42) discard;
+    #endif
         sh = t.r / max(t.a, .01);
       }
       if (gone > .02) {
-        float g0 = ign(gl_FragCoord.xy + 7.);
     #ifdef SOFT
-        a *= clamp(1. - gone + (g0 - .5) * .26, 0., 1.);
+        a *= clamp(1. - gone + (seed - .5) * .26, 0., 1.);
         if (a < .06) discard;
     #else
-        if (gone > g0) discard;
+        if (gone > seed) discard;
     #endif
       }
-      vec3 n = normalize(vN), v = normalize(uCam - vW);
-      vec3 c = vC * mix(1., (.42 + sh * .85) * (.62 + vSh * .5), vLeaf);
-      c = mix(c, vec3(.7, .76, .84) * mix(1., .55 + sh * .55, vLeaf), vSnow * .86 * smoothstep(.2, .75, n.y + sh * .5 - .2));
-      float nl = dot(n, uSun), sd = ign(gl_FragCoord.xy), s = shadowAt(vW, n * 2., sd) * cloudShade(vW);
-      vec4 l = land(vW.xz);
-      vec3 col = c * (uSunCol * mix(max(nl, 0.), nl * .5 + .5, .3 * vLeaf) * s + ambient(n) * mix(.35, 1., vSh * vSh) * (.6 +
-          .4 * l.a) + glowAt(vW) * .6);
-      col += vC * uSunCol * vLeaf * pow(max(dot(-v, uSun), 0.), 2.5) * .55 * s;
-      gl_FragColor = vec4(fogged(lined(col, vec3(vW.x, l.x, vW.z)), vW), a);
+    #ifdef NEAR
+      s = shadowSoft(vQ, seed);
+    #else
+      s = vS;
+    #endif
+      vec3 c = vC * mix(1., (.42 + sh * .85) * vK.y, vK.x);
+      c = mix(c, vec3(.7, .76, .84) * mix(1., .55 + sh * .55, vK.x), vK.z * smoothstep(.2, .75, vK.w + sh * .5));
+      c = c * (vSun * s + vAmb) + vThru * s;
+      c = mix(c, vec3(1., .13, .06) * (dot(c, vec3(.3, .5, .2)) * 1.5 + .03), vLine);
+      gl_FragColor = vec4(mix(c, vFog.rgb, vFog.a), a);
     }
   `;
   const TREE_D = /* glsl */ `
     varying vec2 vUv;
-    varying float vLeaf;
+    varying vec4 vK;
     uniform sampler2D tLeaf;
-    void main() { if (vLeaf > .5 && texture(tLeaf, vUv).a < .45) discard; gl_FragColor = vec4(1.); }
+    void main() { if (vK.x > .5 && texture(tLeaf, vUv).a < .45) discard; gl_FragColor = vec4(1.); }
   `;
 
   class Land {
@@ -784,16 +878,20 @@
       [U.tG1.value, U.tG2.value, U.tG3.value] = this.g;
       this.w = [fl(), fl()];
       this.f = [bytes(), bytes()];
-      [U.tW0.value, U.tW1.value] = this.w;
-      [U.tF0.value, U.tF1.value] = this.f;
+      const gl = gfx.r.getContext(), // mountain water needs full floats to lie still; without them it is a little less exact
+        full = gl.getExtension('OES_texture_float_linear') && gl.getExtension('EXT_color_buffer_float');
+      this.wmix = new Blend(N, N, full ? T.FloatType : T.HalfFloatType, WATER_MIX);
+      this.fmix = new Blend(N, N, T.HalfFloatType, MIX);
       U.tNoise.value = TB.gl.noiseTexture();
       U.tNoise.value.anisotropy = 4;
       U.tRip.value = TB.gl.rippleTexture();
       this.leaf = TB.gl.leafTexture();
-      const gm = mat({ vert: GROUND_V, frag: GROUND_F, uniforms: { uDetail: u(1) } });
-      this.lod = [64, 32, 16].map(s => {
+      const gm = mat({ vert: GROUND_V, frag: GROUND_F });
+      // the ground costs most per pixel, so it is drawn after what stands on it
+      this.lod = [64, 32, 16].map((s, i) => {
         const m = new T.Mesh(patch(s, 1.4), gm);
         m.frustumCulled = false;
+        m.renderOrder = 10 + i;
         m.userData.cast = 1;
         scene.add(m);
         return m;
@@ -812,8 +910,6 @@
       this.lo = new Float32Array(NC * NC);
       this.hi = new Float32Array(NC * NC);
       this.box = new T.Box3();
-      this.fr = new T.Frustum();
-      this.pm = new T.Matrix4();
       this.dirty = 1;
     }
     ocean(sc) {
@@ -853,7 +949,8 @@
       sc.add(m);
     }
     grass(scene) {
-      const G = grassGeo(),
+      const near = grassGeo(),
+        far = grassGeo(1),
         n = 128,
         s = new Float32Array(n * n * 2),
         R = rng(2),
@@ -867,46 +964,78 @@
         s[i * 2] = (o % n) / n;
         s[i * 2 + 1] = ((o / n) | 0) / n;
       });
-      G.setAttribute('slot', new T.InstancedBufferAttribute(s, 2));
-      G.instanceCount = 0;
+      const slot = new T.InstancedBufferAttribute(s, 2);
+      for (const G of [near, far]) {
+        G.setAttribute('slot', slot);
+        G.instanceCount = 0;
+      }
+      this.blades = [near, far];
       this.fieldU = u(new T.Vector4(128, 128, 40, 0.3));
       this.gm = mat({ vert: GRASS_V, frag: GRASS_F, uniforms: { uField: this.fieldU }, side: T.DoubleSide, depth: false });
-      this.grassMesh = new T.Mesh(G, this.gm);
+      this.grassMesh = new T.Mesh(near, this.gm);
       this.grassMesh.frustumCulled = false;
+      this.grassMesh.renderOrder = 9;
       scene.add(this.grassMesh);
       this.slots = n * n;
     }
     trees(scene) {
-      this.tr = [1, 2, 3, 4, 5].map(k =>
-        [0, 1].map(l => {
-          const max = l ? 6500 : 1400,
-            G = treeGeo(k, l),
-            m = mat({
+      const leaf = u(this.leaf);
+      this.tr = [1, 2, 3, 4, 5].map(k => {
+        const make = defines =>
+            mat({
               vert: TREE_V,
               frag: TREE_F,
-              uniforms: { tLeaf: u(this.leaf) },
-              defines: { KIND: k, CUT: '.5' },
+              uniforms: { tLeaf: leaf, uKind: u(k) },
+              defines,
               side: T.DoubleSide,
               depth: TREE_D,
-            });
-          const mesh = pool(G, m, max, ['inst']);
+            }),
+          near = make({ NEAR: 1 }), // close enough to see the edge of a shadow on a leaf
+          rest = make({}),
+          geo = [0, 1, 2].map(l => treeGeo(k, l));
+        near.userData.depth = rest.userData.depth;
+        return geo.map((G, l) => {
+          const mesh = pool(G, l ? rest : near, l ? 6500 : 1400, ['inst']);
           mesh.userData.cast = 1;
+          mesh.renderOrder = 1 + l;
+          if (l < 2) {
+            // a plainer tree throws the same shadow
+            const S = (mesh.userData.shade = new T.InstancedBufferGeometry()),
+              F = geo[l + 1];
+            for (const q of ['position', 'normal', 'uv', 'info']) S.setAttribute(q, F.attributes[q]);
+            S.setAttribute('inst', G.attributes.inst);
+            S.setIndex(F.index);
+          }
           scene.add(mesh);
           return mesh;
-        }),
-      );
+        });
+      });
       this.list = Array.from({ length: NC * NC }, () => []);
+      this.yard = new Uint8Array(NN);
       this.tcount = 0;
     }
+    get leaves() {
+      return [...new Set(this.tr.flat().map(t => t.material))];
+    }
+    /* With several samples to a pixel, leaves get soft edges. */
     setMSAA(on) {
-      for (const k of this.tr)
-        for (const m of k) {
-          m.material.alphaToCoverage = on;
-          m.material.defines.CUT = on ? '.05' : '.5';
-          if (on) m.material.defines.SOFT = 1;
-          else delete m.material.defines.SOFT;
-          m.material.needsUpdate = true;
-        }
+      if (this.msaa === on) return;
+      this.msaa = on;
+      for (const m of this.leaves) {
+        m.alphaToCoverage = on;
+        if (on) m.defines.SOFT = 1;
+        else delete m.defines.SOFT;
+        m.needsUpdate = true;
+      }
+    }
+    /* The same leaves for the other setting, only to have their shaders built. */
+    twins(on) {
+      return this.leaves.map(m => {
+        const { SOFT, ...defines } = m.defines,
+          { uniforms, vertexShader, fragmentShader, side } = m;
+        if (on) defines.SOFT = 1;
+        return new T.ShaderMaterial({ uniforms, defines, vertexShader, fragmentShader, side, alphaToCoverage: on });
+      });
     }
     /* New heights from the simulation. */
     setH(H) {
@@ -974,11 +1103,6 @@
         this.wb = b;
         this.wet(b.water);
       }
-      U.tW0.value = this.w[0];
-      U.tW1.value = this.w[1];
-      U.tF0.value = this.f[0];
-      U.tF1.value = this.f[1];
-      U.uWMix.value = k;
       this.water0 = a.water;
       this.water1 = b.water;
       this.wk = k;
@@ -1011,9 +1135,25 @@
         this.wetChunk[c] = any;
       }
     }
+    /* Around hearths and homes no tree is drawn, even where a blessing has just made the forest grow over them. */
+    yards(villages, huts, bells) {
+      const Y = this.yard.fill(0),
+        keep = (x, z, r) => {
+          for (let b = Math.ceil(z - r); b <= z + r; b++)
+            for (let a = Math.ceil(x - r); a <= x + r; a++)
+              if ((a - x) ** 2 + (b - z) ** 2 <= r * r && a >= 0 && b >= 0 && a < N && b < N) Y[b * N + a] = 1;
+        };
+      for (const v of villages) {
+        if (v.pop) keep(v.x, v.z, 2.9);
+        for (const q of [v.shrine, v.granary, v.mill]) if (q) keep(q.x, q.z, 1.6);
+      }
+      for (const [, x, z, , v] of huts) if (v) keep(x, z, 1.6);
+      for (const [x, z, place] of bells) if (place === 'home') keep(x, z, 1.6);
+    }
     plant() {
       // one tree per wooded cell, always the same tree
       const L = this.list,
+        Y = this.yard,
         a = this.g1,
         c = this.g3;
       let n = 0;
@@ -1021,7 +1161,7 @@
       for (let z = 2, h = 0; z < N - 2; z++)
         for (let i = z * N + 2, e = z * N + N - 2; i < e; i++) {
           const W = a[i * 4 + 1];
-          if (W < 18) continue;
+          if (W < 18 || Y[i]) continue;
           const k = Math.round(c[i * 4 + 2] / 40);
           if (!k) continue;
           h = Math.imul(i, 2654435761) >>> 0;
@@ -1043,8 +1183,6 @@
     }
     /* Choose what to draw for this camera. */
     cull(cam, q) {
-      this.pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
-      this.fr.setFromProjectionMatrix(this.pm);
       const at = this.lod.map(m => m.geometry.attributes.chunk.array),
         n = [0, 0, 0],
         wa = this.wl.map(m => m.geometry.attributes.chunk.array),
@@ -1061,7 +1199,7 @@
           dz = Math.max(Z - P.z, 0, P.z - Z - CH),
           dy = Math.max(0, P.y - hi),
           dd = Math.sqrt(dx * dx + dz * dz + dy * dy),
-          see = this.fr.intersectsBox(this.box);
+          see = this.gfx.fr.intersectsBox(this.box);
         if (see || dd < 60) vis.push([c, dd, see]);
         if (!see) continue;
         const deep = this.hi[c] < U.uSea.value - 3,
@@ -1089,19 +1227,27 @@
         m.visible = wn[i] > 0;
       });
       const buf = this.tr.map(k => k.map(m => m.begin())),
-        cnt = this.tr.map(() => [0, 0]),
-        near = 34 * q;
+        cnt = this.tr.map(() => [0, 0, 0]),
+        near = (34 * q) ** 2,
+        mid = (82 * q) ** 2,
+        F = this.gfx.sides;
+      vis.sort((a, b) => a[1] - b[1]); // nearest first, so that they hide the rest
       for (const [c, dd, see] of vis) {
         const L = this.list[c];
         if (!L.length || (!see && dd > 45)) continue;
         for (let i = 0; i < L.length; i += 5) {
-          const k = L[i],
-            x = L[i + 1],
+          const x = L[i + 1],
             z = L[i + 2],
+            y = this.S[Math.round(z) * N + Math.round(x)] + 1;
+          let out = false;
+          for (let e = 0; e < 4 && !out; e++) out = F[e][0] * x + F[e][1] * y + F[e][2] * z + F[e][3] < -5; // 5: its shadow may reach in
+          if (out) continue;
+          const k = L[i],
             ex = x - P.x,
             ez = z - P.z,
             ey = P.y - 4,
-            l = ex * ex + ez * ez + ey * ey < near * near ? 0 : 1,
+            d2 = ex * ex + ez * ez + ey * ey,
+            l = d2 < near ? 0 : d2 < mid ? 1 : 2,
             m = this.tr[k][l],
             j = cnt[k][l];
           if (j >= m.userData.max) continue;
@@ -1127,12 +1273,15 @@
         this.gfx.pass(this.bakeM, this.bakeT);
         this.bake = 0;
       }
+      U.tWat.value = this.wmix.run(this.gfx, this.w[0], this.w[1], this.wk);
+      U.tFlow.value = this.fmix.run(this.gfx, this.f[0], this.f[1], this.wk);
       this.cull(cam, q.lod);
       const S = dist < 24 ? 26 : 46,
         on = dist < 58 && q.grass > 0;
       this.grassMesh.visible = on;
       if (on) {
         this.fieldU.value.set(focus.x, focus.z, S, S / 128);
+        this.grassMesh.geometry = this.blades[dist < 24 ? 0 : 1];
         this.grassMesh.geometry.instanceCount = Math.floor(this.slots * q.grass * clamp(1.4 - dist / 58, 0.15, 1));
       }
     }

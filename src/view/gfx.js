@@ -6,12 +6,39 @@
     { clamp } = TB,
     { U, mat, screenMat, u } = TB.gl;
 
-  /* What each quality level spends. `px` caps the pixels drawn per frame, in millions. */
+  /* What each quality level spends. `px` caps the pixels drawn per frame and `out` those of the canvas they are stretched over,
+     both in millions. */
   const TIERS = {
-    low: { px: 1.0, msaa: 0, shadow: 1024, cloud: 'low', cdiv: 3, grass: 0, ssr: 0, lod: 0.7, bloom: 4, ao: 0, dof: 0 },
-    medium: { px: 1.7, msaa: 0, shadow: 2048, cloud: 'med', cdiv: 2, grass: 0.5, ssr: 0, lod: 1, bloom: 5, ao: 0, dof: 1 },
-    high: { px: 2.6, msaa: 4, shadow: 2048, cloud: 'med', cdiv: 2, grass: 1, ssr: 1, lod: 1.25, bloom: 5, ao: 1, dof: 1 },
-    ultra: { px: 5, msaa: 4, shadow: 4096, cloud: 'high', cdiv: 2, grass: 1, ssr: 1, lod: 1.7, bloom: 6, ao: 1, dof: 1 },
+    low: { px: 1.0, out: 1.3, msaa: 0, shadow: 1024, cloud: 'low', cdiv: 3, grass: 0, ssr: 0, lod: 0.7, bloom: 4, ao: 0, dof: 0 },
+    medium: {
+      px: 1.7,
+      out: 2.1,
+      msaa: 0,
+      shadow: 1536,
+      cloud: 'med',
+      cdiv: 2.5,
+      grass: 0.5,
+      ssr: 0,
+      lod: 1,
+      bloom: 5,
+      ao: 0,
+      dof: 1,
+    },
+    high: { px: 2.6, out: 4, msaa: 4, shadow: 2048, cloud: 'med', cdiv: 2, grass: 1, ssr: 1, lod: 1.25, bloom: 5, ao: 1, dof: 1 },
+    ultra: {
+      px: 5,
+      out: 8.3,
+      msaa: 4,
+      shadow: 4096,
+      cloud: 'high',
+      cdiv: 2,
+      grass: 1,
+      ssr: 1,
+      lod: 1.7,
+      bloom: 6,
+      ao: 1,
+      dof: 1,
+    },
   };
 
   const LINZ = /* glsl */ `
@@ -29,7 +56,7 @@
     uniform vec2 uPx;
     uniform vec4 uPr;
     ${LINZ} vec3 vp(vec2 q) {
-      float z = lz(texture(tDepth, q).r);
+      float z = lz(textureLod(tDepth, q, 0.).r);
       return vec3((q * 2. - 1.) * uPr.xy * z + uPr.zw * z, -z);
     }
     void main() {
@@ -114,7 +141,7 @@
     uniform sampler2D tA, tB, tSoft, tDepth;
     uniform vec2 uPx;
     uniform vec4 uFocus;
-    uniform float uBloom, uSat, uFade, uAA, uWarm;
+    uniform float uBloom, uSat, uFade, uAA, uWarm, uCrisp;
     ${LINZ} vec3 tone(vec3 x) {
       x *= .86;
       const mat3 I = mat3(.59719, .076, .0284, .35458, .90834, .13383, .04823, .01566, .83777), O = mat3(1.60475, -.10208,
@@ -124,16 +151,22 @@
       return clamp(O * x, 0., 1.);
     }
     float lum(vec3 c) { return dot(c, vec3(.299, .587, .114)); }
-    vec3 get(vec2 q) { return texture(tA, q).rgb; }
+    vec3 get(vec2 q) { return textureLod(tA, q, 0.).rgb; }
     vec3 aa(vec2 q) {
       vec3 m = get(q);
-      if (uAA < .5) return m;
+      if (uAA + uCrisp < .01) return m;
       vec3 a = get(q + vec2(-1., -1.) * uPx * .5), b = get(q + vec2(1., -1.) * uPx * .5), c = get(q + vec2(-1., 1.) * uPx * .5),
           d = get(q + vec2(1., 1.) * uPx * .5);
       float la = lum(a / (1. + a)), lb = lum(b / (1. + b)), lc = lum(c / (1. + c)), ld = lum(d / (1. + d)), lm = lum(m / (1. +
           m));
       float lo = min(lm, min(min(la, lb), min(lc, ld))), hi = max(lm, max(max(la, lb), max(lc, ld)));
-      if (hi - lo < max(.03, hi * .11)) return m;
+      float edge = (hi - lo) / max(.03, hi * .11);
+      if (edge < 1.) {
+        // a picture that is drawn small and stretched over the screen goes soft, so bring out its finer grain
+        vec3 n = (a + b + c + d) * .25;
+        return m * (1. + uCrisp * smoothstep(1., .6, edge) * (m - n) / (m + n + .02));
+      }
+      if (uAA < .5) return m;
       vec2 e = vec2(-((la + lb) - (lc + ld)), (la + lc) - (lb + ld));
       float r = max((la + lb + lc + ld) * .03, .008);
       e = clamp(e / (min(abs(e.x), abs(e.y)) + r), -8., 8.) * uPx;
@@ -146,9 +179,9 @@
       vec2 q = vUv;
       vec3 c = aa(q);
       if (uFocus.w > 0.) {
-        float z = lz(texture(tDepth, q).r);
+        float z = lz(textureLod(tDepth, q, 0.).r);
         float k = clamp((abs(z - uFocus.x) - uFocus.y) / uFocus.z, 0., 1.) * uFocus.w;
-        c = mix(c, texture(tSoft, q).rgb, k * .9);
+        if (k > .01) c = mix(c, textureLod(tSoft, q, 0.).rgb, k * .9);
       }
       c += texture(tB, q).rgb * uBloom;
       vec2 v = q - .5;
@@ -165,7 +198,7 @@
   `;
 
   class Gfx {
-    constructor(canvas, tier) {
+    constructor(canvas, tier, size) {
       const r = (this.r = new T.WebGLRenderer({
         canvas,
         antialias: false,
@@ -189,7 +222,10 @@
       this.qs.add(this.quad);
       this.qc = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
       this.sun = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-      this.scale = 1;
+      this.eye = new T.Vector3();
+      this.sides = [];
+      this.fr = new T.Frustum();
+      this.pm = new T.Matrix4();
       this.fade = 1;
       this.focusAmt = 1;
       this.sat = 1.06;
@@ -241,13 +277,34 @@
           uSat: u(1.06),
           uFade: u(1),
           uAA: u(1),
+          uCrisp: u(0),
           uWarm: u(0),
         }),
       };
-      this.setTier(tier);
+      this.setTier(tier, size);
     }
-    setTier(k) {
+    /* size: how large to draw the picture, and the size that turned out to be too large last time. */
+    setTier(k, [scale, bad] = [1, 0]) {
       this.tier = k;
+      this.scale = scale;
+      this.pc = {
+        n: 0,
+        sum: 0,
+        late: 0,
+        calm: 0,
+        vain: 0,
+        was: 0,
+        bad,
+        badAt: 0,
+        top: scale,
+        age: 0,
+        rest: 0,
+        wait: 1,
+        up: 0,
+        odd: 0,
+        hold: 90,
+        from: 1,
+      };
       this.q = { ...TIERS[k] };
       this.w = 0;
       if (this.shT) this.shT.dispose();
@@ -262,20 +319,29 @@
       this.m.final.uniforms.uAA.value = this.q.msaa ? 0 : 1;
       if (this.cw) this.resize(this.cw, this.ch, this.dpr);
     }
-    /* Match the canvas, within what this quality level can afford. */
+    /* Match the window, within what this quality level can afford. The canvas keeps its size when the picture in it is drawn
+       smaller, because resizing a canvas holds up the page until the graphics chip has nothing left to do. */
     resize(cw, ch, dpr) {
       this.cw = cw;
       this.ch = ch;
       this.dpr = dpr;
       const full = (cw * ch * dpr * dpr) / 1e6,
+        even = v => Math.max(64, Math.round(v / 2) * 2),
+        o = Math.min(1, Math.sqrt(this.q.out / full)) * dpr,
         s = Math.min(1, Math.sqrt(this.q.px / full)) * dpr * this.scale,
-        w = Math.max(64, Math.round((cw * s) / 2) * 2),
-        h = Math.max(64, Math.round((ch * s) / 2) * 2);
+        cW = even(cw * o),
+        cH = even(ch * o),
+        w = even(cw * s),
+        h = even(ch * s);
+      if (cW !== this.cW || cH !== this.cH) {
+        this.cW = cW;
+        this.cH = cH;
+        this.r.setPixelRatio(1);
+        this.r.setSize(cW, cH, false);
+      }
       if (w === this.w && h === this.h) return;
       this.w = w;
       this.h = h;
-      this.r.setPixelRatio(1);
-      this.r.setSize(w, h, false);
       for (const k of ['main', 'comp', 'aoA', 'aoB', 'cl'])
         if (this[k]) {
           this[k].dispose();
@@ -306,11 +372,17 @@
       for (let k = 0; k < this.q.bloom && bw > 4 && bh > 4; k++, bw >>= 1, bh >>= 1)
         this.bl.push(new T.WebGLRenderTarget(bw, bh, H));
       this.soft = (this.soft && (this.soft.dispose(), null)) || new T.WebGLRenderTarget(w >> 1, h >> 1, H);
-      this.softB = (this.softB && (this.softB.dispose(), null)) || new T.WebGLRenderTarget(w >> 1, h >> 1, H);
+      this.m.final.uniforms.uCrisp.value = clamp(((cw * dpr) / w - 1) * 3, 0, 2);
       const W = this.waterU;
       W.tDepth.value = D;
       W.uRes.value.set(w, h);
       W.tScene.value = this.main.texture;
+    }
+    /* Where the camera is and the four sides of what it sees, for leaving out what is out of sight. */
+    aim(cam) {
+      this.eye.copy(cam.position);
+      this.fr.setFromProjectionMatrix(this.pm.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse));
+      this.sides = this.fr.planes.slice(0, 4).map(p => [p.normal.x, p.normal.y, p.normal.z, p.constant]);
     }
     pass(m, target) {
       this.quad.material = m;
@@ -325,7 +397,7 @@
         const d = o.material.userData.depth;
         if (!d) return;
         d.colorWrite = false;
-        const t = new T.Mesh(o.geometry, d);
+        const t = new T.Mesh(o.userData.shade || o.geometry, d);
         t.frustumCulled = false;
         t.matrixAutoUpdate = false;
         t.matrixWorldAutoUpdate = false;
@@ -366,6 +438,7 @@
         let v = o.visible;
         for (let p = o.parent; v && p; p = p.parent) v = p.visible;
         t.visible = v && !o.userData.noshade;
+        if (t.geometry !== o.geometry) t.geometry.instanceCount = o.geometry.instanceCount;
       }
       this.r.setRenderTarget(this.shT);
       this.r.clear(true, true, false);
@@ -417,17 +490,14 @@
         this.pass(M.up, this.bl[i - 1]);
       }
       const F = M.final.uniforms,
-        dof = q.dof * this.focusAmt;
-      if (dof > 0) {
+        dof = q.dof * this.focusAmt * clamp(1.5 - dist / 60, 0, 1);
+      if (dof > 0.02) {
         M.down.uniforms.uFirst.value = 0;
         M.down.uniforms.tA.value = this.comp.texture;
-        M.down.uniforms.uPx.value.set(1.6 / this.w, 1.6 / this.h);
-        this.pass(M.down, this.softB);
-        M.down.uniforms.tA.value = this.softB.texture;
-        M.down.uniforms.uPx.value.set(3 / this.w, 3 / this.h);
+        M.down.uniforms.uPx.value.set(2.6 / this.w, 2.6 / this.h);
         this.pass(M.down, this.soft);
       }
-      F.uFocus.value.set(focusDist, focusDist * 0.34, focusDist * 2.4, dof * clamp(1.5 - dist / 60, 0, 1));
+      F.uFocus.value.set(focusDist, focusDist * 0.34, focusDist * 2.4, dof > 0.02 ? dof : 0);
       F.tA.value = this.comp.texture;
       F.tB.value = this.bl[0].texture;
       F.tSoft.value = this.soft.texture;
@@ -436,31 +506,76 @@
       F.uSat.value = this.sat;
       this.pass(M.final, null);
     }
-    /* Keep the picture smooth: trade pixels first. Returns true when it had to change something. */
-    /* Keeps the picture smooth by drawing fewer pixels when the machine falls behind, and more again once it has kept up for a while. */
+    /* Build shaders before they are needed, so that nothing holds up the picture later. */
+    build(cam, list) {
+      const s = new T.Scene();
+      for (const m of list) s.add(new T.Mesh(this.quad.geometry, m));
+      return this.r.compileAsync(s, cam);
+    }
+    warm(cam, more) {
+      const all = [this.scene, this.water, this.over, this.shade].map(s => this.r.compileAsync(s, cam));
+      return Promise.all([...all, this.build(cam, [...Object.values(this.m), ...more])]);
+    }
+    /* Keeps the picture smooth: when too many frames come late it draws fewer pixels, and more again once there is room.
+       Late means that a frame missed its turn on a 60 Hz screen. Returns true when the size changed. */
     pace(dt) {
-      const ms = Math.min(120, dt * 1000);
+      const ms = Math.min(120, dt * 1000),
+        P = this.pc;
       this.ms += (ms - this.ms) * 0.05;
-      this.age = (this.age || 0) + dt;
-      this.since = (this.since || 0) + dt;
-      if (this.age < 2.5 || this.fixed) return false;
-      let s = this.scale;
-      if (this.ms > 24) {
-        this.bad = s;
-        this.since = 0;
-        s = Math.max(0.5, s * 0.86);
-      } else if (
-        s < 1 &&
-        (this.ms < 15.5 || (this.ms < 17.6 && this.age > 8)) &&
-        (!this.bad || s * 1.08 < this.bad * 0.97 || this.since > 90)
-      )
-        s = Math.min(1, s * 1.08);
-      if (Math.abs(s - this.scale) < 0.01) {
-        if (this.ms > 34 && this.scale <= 0.5) this.slow++;
-        return false;
+      P.age += dt;
+      if (this.fixed || (P.wait -= dt) > 0) return false;
+      P.n++;
+      P.sum += ms;
+      if (ms > 22) P.late++;
+      if (P.sum < (P.age < 12 ? 1000 : 2200)) return false;
+      const late = P.late / P.n,
+        mean = P.sum / P.n,
+        s = this.scale;
+      let to = s;
+      P.n = P.sum = P.late = 0;
+      if (P.up && P.age - P.up < 5 && late > 0.03 && late < 0.35) {
+        // the larger size only just misses, so go back to the one before and wait longer before trying again
+        to = P.from;
+        P.bad = s;
+        P.badAt = P.age;
+        P.hold = Math.min(720, P.hold * 2);
+        P.up = P.calm = 0;
+      } else if (late > 0.08 && late < 0.35 && ++P.odd < 2) {
+        P.calm = 0; // it may well pass
+      } else if (late > 0.08) {
+        P.up = P.calm = 0;
+        if (P.age < P.rest) return false;
+        if (P.was && mean > P.was * 0.96) {
+          // fewer pixels did not help, so it is not the pixels that are slow
+          if (++P.vain > 2) {
+            to = P.top;
+            P.rest = P.age + 60;
+            P.was = P.vain = 0;
+            this.slow += 2;
+          }
+        } else P.vain = 0;
+        if (!P.vain && P.age >= P.rest) P.top = s;
+        if (P.age >= P.rest) {
+          P.was = mean;
+          P.bad = s;
+          P.badAt = P.age;
+          to = Math.max(0.55, s * (0.95 - 0.15 * Math.min(1, late)));
+          if (to === s) this.slow++;
+        }
+      } else {
+        P.was = P.vain = P.odd = 0;
+        P.calm = late < 0.015 ? P.calm + 1 : 0;
+        const up = Math.min(1, s * 1.07);
+        if (P.calm > 2 && s < 1 && (!P.bad || up < P.bad * 0.96 || P.age - P.badAt > P.hold)) {
+          to = up;
+          P.calm = 1;
+          P.up = P.age;
+          P.from = s;
+        }
       }
-      this.age = 0;
-      this.scale = s;
+      if (Math.abs(to - s) < 0.004) return false;
+      this.scale = to;
+      P.wait = 0.35;
       this.resize(this.cw, this.ch, this.dpr);
       return true;
     }

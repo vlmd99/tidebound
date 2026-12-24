@@ -928,6 +928,7 @@ blockquote {
   justify-items: stretch;
   gap: 7px;
   z-index: 2;
+  width: max-content;
   max-width: calc(100vw - 16px);
 }
 #tools button {
@@ -1397,8 +1398,18 @@ h1 {
   color: var(--gold);
 }
 
-/* the panel is open: the middle of the screen moves over */
-@media (min-width: 1101px) {
+/* the panel is open: it covers the goal, ends above the tools, or the middle of the screen moves over */
+@media (min-width: 821px) and (max-width: 1030px) {
+  .open #goals {
+    visibility: hidden;
+  }
+}
+@media (min-width: 1101px) and (max-width: 1285px) {
+  .open #side {
+    bottom: calc(var(--dockH) + 14px);
+  }
+}
+@media (min-width: 1286px) {
   .open #dock,
   .open #speech,
   .open #goals,
@@ -1407,7 +1418,7 @@ h1 {
     left: max(calc(50vw - 182px), 592px);
   }
 }
-@media (min-width: 1101px) and (max-width: 1460px) {
+@media (min-width: 1286px) and (max-width: 1460px) {
   .open #tools button {
     width: 56px;
   }
@@ -1492,6 +1503,7 @@ h1 {
     right: 8px;
     bottom: 8px;
     transform: none;
+    width: auto;
     max-width: none;
   }
   #tools {
@@ -1590,7 +1602,8 @@ h1 {
   #alerts {
     justify-items: start;
   }
-  #alerts .alert:nth-last-child(n + 3) {
+  #alerts .alert:nth-last-child(n + 3),
+  #feed:has(#speech.on) .alert:nth-last-child(n + 2) {
     display: none;
   }
   .alert {

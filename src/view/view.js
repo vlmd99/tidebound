@@ -9,9 +9,12 @@
     TAU = Math.PI * 2;
 
   class View {
-    constructor(canvas, tier) {
-      const G = (this.gfx = new TB.Gfx(canvas, tier));
+    constructor(canvas, tier, size) {
+      const G = (this.gfx = new TB.Gfx(canvas, tier, size));
       this.canvas = canvas;
+      const A = TB.A;
+      this.air = [0, 1, 2].map(() => TB.gl.tex(new Uint8Array(A * A * 4), A, A, { flat: 1, clamp: 1 }));
+      this.amix = new TB.gl.Blend(A, A, T.HalfFloatType, TB.gl.MIX);
       this.cam = new T.PerspectiveCamera(32, 1, 0.5, 2400);
       this.land = new TB.Land(G, G.scene, G.water);
       this.sky = new TB.Sky(G, G.scene, G.over);
@@ -37,10 +40,20 @@
       this.peerA = 0;
       this.resize();
     }
-    setTier(t) {
-      this.gfx.scale = 1;
-      this.gfx.setTier(t);
+    setTier(t, size) {
+      this.gfx.setTier(t, size);
       this.land.setMSAA(this.gfx.q.msaa > 0);
+    }
+    /* Builds what another quality level draws with, so that changing to it does not hold up the picture. */
+    prep(t) {
+      const { gfx, land, sky } = this,
+        q = TB.TIERS[t],
+        soft = q.msaa > 0;
+      return gfx.build(this.cam, [sky.cloudM[q.cloud], ...(soft === land.msaa ? [] : land.twins(soft))]);
+    }
+    warm() {
+      const { gfx, land, sky } = this;
+      return gfx.warm(this.cam, [land.bakeM, land.wmix.m, land.fmix.m, this.amix.m, sky.cloudM[gfx.q.cloud]]);
     }
     resize() {
       const c = this.canvas,
@@ -176,6 +189,7 @@
       if (o || this.offX) c.setViewOffset(w, h, -(this.offX || 0), o, w, h);
       else c.clearViewOffset();
       c.updateMatrixWorld();
+      this.gfx.aim(c);
       U.uCam.value.copy(c.position);
     }
     /* Where on the ground (or the sea) does this pixel point? */
@@ -301,15 +315,14 @@
     }
     arrive(s) {
       if (s.H) this.land.setH(s.H);
+      if (s.villages) this.land.yards(s.villages, s.huts, s.bells || []);
       if (s.g1) {
         this.land.setGround(s);
         this.stage.setGround(s);
       }
     }
     setAir(a, b, k) {
-      const t =
-        this.air ||
-        (this.air = [0, 1, 2].map(() => TB.gl.tex(new Uint8Array(TB.A * TB.A * 4), TB.A, TB.A, { flat: 1, clamp: 1 })));
+      const t = this.air;
       const up = (q, d) => {
         q.image.data = d;
         q.needsUpdate = true;
@@ -324,13 +337,12 @@
       if (this.ab !== b) {
         up(t[1], b.air);
         up(t[2], b.wind);
+        this.sky.setAir(b.air);
         this.ab = b;
         this.stage.windA = b.wind;
       }
-      U.tAir0.value = t[0];
-      U.tAir1.value = t[1];
+      U.tAir.value = this.amix.run(this.gfx, t[0], t[1], k);
       U.tWind.value = t[2];
-      U.uAirMix.value = k;
     }
     cloudNear(x, z) {
       const d = this.ab && this.ab.air,

@@ -5,7 +5,8 @@
     T = g.THREE,
     { N, A, clamp, smooth } = TB,
     { U, mat, screenMat, rng, u } = TB.gl,
-    TAU = Math.PI * 2;
+    TAU = Math.PI * 2,
+    MOST = 16; // blocks of air along each side, for finding clear sky quickly
 
   const DOME_F = /* glsl */ `
     varying vec3 vD;
@@ -36,29 +37,36 @@
   const CLOUD_F = /* glsl */ `
     precision highp sampler3D;
     uniform sampler3D tVol;
-    uniform sampler2D tDepth;
+    uniform sampler2D tDepth, tMost;
     uniform mat4 uInv;
     uniform float uFlash;
     uniform vec3 uFlashAt;
     uniform vec4 uSpout;
     const float Y0 = 23.5, TOP = 13.;
+    // the most cloud, rain and mist near the path between two places: where there is none, the walk along it is left out
+    vec4 most(vec2 a, vec2 b, int n) {
+      vec4 m = vec4(0.);
+      for (int i = 0; i < n; i++) m = max(m, textureLod(tMost, (mix(a, b, (float(i) + .5) / float(n)) * .5 + .5) / ${A}., 0.));
+      return m;
+    }
     float cover(vec2 p, out vec4 a) {
       a = airAt(p);
       vec2 e = max(max(-p, p - SIZE + 1.), 0.);
       return a.r * 1.8 * exp(-dot(e, e) * .0012);
     }
-    float dens(vec3 p) {
+    float dens(vec3 p, bool wisps) {
       vec4 a;
       float c = cover(p.xz, a);
       if (c < .05) return 0.;
       float h = (p.y - Y0) / (3.2 + 8.5 * min(c, 1.15));
       if (h < 0. || h > 1.) return 0.;
       vec3 q = p * vec3(.023, .034, .023) + vec3(uDrift.x, 0., uDrift.y) * .021;
-      float s = texture(tVol, q).r;
+      float s = textureLod(tVol, q, 0.).r;
       float prof = smoothstep(0., .1, h) * (1. - smoothstep(.35, 1., h));
       float d = min(c * 1.15, 1.25) * prof - (1. - s) * .82 + .1 * c;
       if (d <= 0.) return 0.;
-      float e = texture(tVol, q * 3.7 + vec3(0., uTime * .004, 0.)).g;
+      if (!wisps) return clamp(d * 1.7, 0., 1.);
+      float e = textureLod(tVol, q * 3.7 + vec3(0., uTime * .004, 0.), 0.).g;
       d -= (1. - e) * .2 * (1. - min(d * 1.6, 1.));
       return clamp(d * 2.1, 0., 1.);
     }
@@ -75,7 +83,7 @@
     void main() {
       vec4 f = uInv * vec4(vUv * 2. - 1., 1., 1.);
       vec3 rd = normalize(f.xyz / f.w - uCam);
-      vec4 q = uInv * vec4(vUv * 2. - 1., texture(tDepth, vUv).r * 2. - 1., 1.);
+      vec4 q = uInv * vec4(vUv * 2. - 1., textureLod(tDepth, vUv, 0.).r * 2. - 1., 1.);
       float far = min(distance(q.xyz / q.w, uCam), 900.);
       float dith = ign(gl_FragCoord.xy);
       vec3 L = vec3(0.);
@@ -84,19 +92,19 @@
       float a = (Y0 - uCam.y) / rd.y, b = (Y0 + TOP - uCam.y) / rd.y, t0 = max(min(a, b), 0.), t1 = min(max(a, b), far);
       if (uCam.y > Y0 && uCam.y < Y0 + TOP) t0 = 0.;
       t1 = min(t1, t0 + 170.);
-      if (t1 > t0) {
+      if (t1 > t0 && most(uCam.xz + rd.xz * t0, uCam.xz + rd.xz * t1, 6).r > .027) {
         float st = (t1 - t0) / float(STEPS), mu = dot(rd, uSun), ph = phase(mu);
-        st = max(st, .45);
+        st = max(st, .45 + t0 * .004);
         float t = t0 + st * dith;
         vec3 sun = uSunCol * (1. + .15 * uNight), amb = uAmb * 1.05;
         for (int i = 0; i < STEPS; i++) {
           if (t > t1 || tr < .03) break;
           vec3 p = uCam + rd * t;
-          float d = dens(p);
+          float d = dens(p, true);
           if (d > .004) {
             d *= mix(.1, 1., lens(p));
             float od = 0.;
-            for (int k = 1; k < 4; k++) od += dens(p + uSun * float(k * k) * .62) * float(k) * .8;
+            for (int k = 1; k < 4; k++) od += dens(p + uSun * float(k * k) * .62, false) * float(k) * .8;
             float lt = exp(-od * 1.15) * .85 + exp(-od * .22) * .2;
             float hh = clamp((p.y - Y0) / 9., 0., 1.);
             vec4 ar = airAt(p.xz);
@@ -119,7 +127,7 @@
       // rain hanging under them
       float ya = (Y0 - uCam.y) / rd.y, s0 = rd.y < 0. ? max(ya, 0.) : 0., s1 = rd.y < 0. ? far : min(far, max(ya, 0.));
       s1 = min(s1, s0 + 90.);
-      if (s1 > s0) {
+      if (s1 > s0 && most(uCam.xz + rd.xz * s0, uCam.xz + rd.xz * s1, 3).g > .019) {
         float st = (s1 - s0) / 7.;
         for (int i = 0; i < 7; i++) {
           vec3 p = uCam + rd * (s0 + st * (float(i) + dith));
@@ -127,7 +135,7 @@
           vec4 ar = airAt(p.xz);
           if (ar.g < .02) continue;
           vec2 e = max(max(-p.xz, p.xz - SIZE), 0.);
-          float n = texture(tNoise, vec2(dot(p.xz, vec2(.09, .07)), p.y * .018 + uTime * .16)).r;
+          float n = textureLod(tNoise, vec2(dot(p.xz, vec2(.09, .07)), p.y * .018 + uTime * .16), 1.).r;
           float d = ar.g * (.35 + n) * .034 * exp(-dot(e, e) * .01) * mix(.42, 1., lens(p)), s = exp(-d * st);
           L += (uAmb * .8 + uSunCol * .16) * (1. - s) * tr;
           tr *= s;
@@ -137,13 +145,13 @@
       float ma = (uSea + 4.2 - uCam.y) / rd.y;
       if (rd.y < -.01 || uCam.y < uSea + 4.2) {
         float m0 = uCam.y < uSea + 4.2 ? 0. : ma, m1 = min(far, m0 + 60.), st = (m1 - m0) / 8.;
-        if (m1 > m0) for (int i = 0; i < 8; i++) {
+        if (m1 > m0 && most(uCam.xz + rd.xz * m0, uCam.xz + rd.xz * m1, 2).b > .019) for (int i = 0; i < 8; i++) {
           vec3 p = uCam + rd * (m0 + st * (float(i) + dith));
           float hh = (p.y - uSea) / 4.2;
           if (hh > 1.) continue;
           float m = airAt(p.xz).b;
           if (m < .02) continue;
-          float n = texture(tVol, p * vec3(.03, .05, .03) + vec3(uTime * .006, 0., uTime * .004)).r;
+          float n = textureLod(tVol, p * vec3(.03, .05, .03) + vec3(uTime * .006, 0., uTime * .004), 0.).r;
           float d = max(0., m * 1.25 - (1. - n) * .55) * (1. - hh * hh) * .34, s = exp(-d * st);
           L += (uAmb * 1.15 + uSunCol * .3) * (1. - s) * tr;
           tr *= s;
@@ -158,8 +166,8 @@
           float hh = clamp((p.y - uSea) / (Y0 - uSea), 0., 1.2);
           vec2 sw = vec2(sin(hh * 5. + uTime * 1.3), cos(hh * 4. + uTime)) * hh * 1.6;
           float rr = length(p.xz - uSpout.xz - sw), w = mix(.55, 3.2, hh * hh) + smoothstep(.12, 0., hh) * 1.8;
-          float sp = texture(tNoise, vec2(atan(p.z - uSpout.z, p.x - uSpout.x) * .32 + uTime * .9 - hh * 1.4, hh * .7 -
-              uTime * .4)).r;
+          float sp = textureLod(tNoise, vec2(atan(p.z - uSpout.z, p.x - uSpout.x) * .32 + uTime * .9 - hh * 1.4, hh * .7 -
+              uTime * .4), 1.).r;
           float d = smoothstep(w, w * .35, rr) * (.45 + sp * .9) * uSpout.w * step(p.y, Y0 + 1.) * step(uSea - .5, p.y);
           L += (uAmb * .8 + uSunCol * .3) * d * tr;
           tr *= 1. - clamp(d, 0., .92);
@@ -248,6 +256,7 @@
       dome.renderOrder = 50;
       scene.add(dome);
       this.vol = u(TB.gl.cloudNoise());
+      this.most = u(TB.gl.tex(new Uint8Array(MOST * MOST * 4), MOST, MOST, { near: 1, clamp: 1 }));
       this.flash = u(0);
       this.flashAt = u(new T.Vector3());
       this.spout = u(new T.Vector4());
@@ -263,6 +272,7 @@
           {
             tVol: this.vol,
             tDepth: gfx.waterU.tDepth,
+            tMost: this.most,
             uInv: this.inv,
             uFlash: this.flash,
             uFlashAt: this.flashAt,
@@ -360,6 +370,10 @@
       this.beam.visible = false;
       over.add(this.beam);
       this.beamT = 0;
+      // one that never strikes, so that the shader is already there when the first one does
+      this.spare = this.boltMesh([0, 0, 0], [0, 0], [0, 0, 0]);
+      this.spare.visible = false;
+      over.add(this.spare);
       this.arcs(over);
       this.wave = 0;
       this.gloom = 0;
@@ -534,6 +548,13 @@
           e = s.clone().add(new T.Vector3((R() - 0.5) * 11, -3 - R() * 6, (R() - 0.5) * 11));
         line(s, e, w * 0.45, 5, 1.6);
       }
+      const m = this.boltMesh(P, Q, I);
+      this.over.add(m);
+      this.bolts.push({ m, t: 0 });
+      this.flash.value = 1;
+      this.flashAt.value.set(x, 27, z);
+    }
+    boltMesh(P, Q, I) {
       const G = new T.BufferGeometry();
       G.setAttribute('position', new T.Float32BufferAttribute(P, 3));
       G.setAttribute('q', new T.Float32BufferAttribute(Q, 2));
@@ -541,10 +562,16 @@
       const m = new T.Mesh(G, this.boltM());
       m.frustumCulled = false;
       m.renderOrder = 9;
-      this.over.add(m);
-      this.bolts.push({ m, t: 0 });
-      this.flash.value = 1;
-      this.flashAt.value.set(x, 27, z);
+      return m;
+    }
+    /* Does rain or snow fall anywhere within r cells of here? */
+    wetNear(d, { x, z }, r) {
+      if (!d || !d.length) return false;
+      const at = v => [clamp((v / 2 - r) | 0, 0, A - 1), clamp((v / 2 + r) | 0, 0, A - 1)],
+        [x0, x1] = at(x),
+        [z0, z1] = at(z);
+      for (let k = z0; k <= z1; k++) for (let i = x0; i <= x1; i++) if (d[(k * A + i) * 4 + 1] > 3) return true;
+      return false;
     }
     shaft(x, y, z) {
       this.beamT = 5.2;
@@ -555,10 +582,37 @@
       this.bowT = 14;
       this.bow.position.set(x, -4, z);
     }
+    /* How much cloud, rain and mist there is at most in and around each block of air, between the last state and this one. */
+    setAir(air) {
+      const D = this.most.value.image.data,
+        was = this.near || new Uint8Array(D.length),
+        now = new Uint8Array(D.length),
+        n = A / MOST;
+      for (let z = 0, i = 0; z < A; z++)
+        for (let x = 0; x < A; x++, i += 4) {
+          const o = (((z / n) | 0) * MOST + ((x / n) | 0)) * 4;
+          for (let k = 0; k < 3; k++) if (air[i + k] > now[o + k]) now[o + k] = air[i + k];
+        }
+      for (let z = 0; z < MOST; z++)
+        for (let x = 0; x < MOST; x++)
+          for (let k = 0; k < 3; k++) {
+            let m = 0;
+            for (let j = Math.max(0, z - 1); j <= Math.min(MOST - 1, z + 1); j++)
+              for (let i = Math.max(0, x - 1); i <= Math.min(MOST - 1, x + 1); i++) {
+                const o = (j * MOST + i) * 4 + k;
+                m = Math.max(m, now[o], was[o]);
+              }
+            D[(z * MOST + x) * 4 + k] = m;
+          }
+      this.near = now;
+      this.most.value.needsUpdate = true;
+    }
     frame(dt, m, focus, dist, cam, spout, aur) {
       this.inv.value.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse).invert();
       this.flash.value = Math.max(0, this.flash.value - dt * (this.flash.value > 0.5 ? 3 : 1.6));
-      this.rainU.value.set(focus.x, focus.z, clamp(dist * 1.5, 34, 90), 0);
+      const R = clamp(dist * 1.5, 34, 90);
+      this.rainU.value.set(focus.x, focus.z, R, 0);
+      this.rain.visible = this.wetNear(m.air, focus, R / 4 + 2);
       for (let k = this.bolts.length - 1; k >= 0; k--) {
         const b = this.bolts[k];
         b.t += dt;

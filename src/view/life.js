@@ -84,6 +84,35 @@
     p.userData.cast = 1;
     return p;
   };
+  /* One thing at two levels of detail: `far` replaces `near` beyond `limit`. */
+  class Levels {
+    constructor(near, far, limit) {
+      this.near = near;
+      this.far = pool(far.build(true), near.material, near.userData.max, ['iP', 'iQ', 'iC']);
+      this.far.userData.cast = 1;
+      this.each = [this.near, this.far];
+      this.limit = limit;
+      this.o = 0;
+    }
+    begin() {
+      this.buf = this.each.map(m => m.begin());
+      return this;
+    }
+    /* Where to write the next one, at offset `o`. Nothing, if it is out of sight; `r` is how far it and its shadow reach. */
+    put(gfx, x, y, z, r) {
+      for (const p of gfx.sides) if (p[0] * x + p[1] * y + p[2] * z + p[3] < -r) return null;
+      const e = gfx.eye,
+        d = this.limit * gfx.q.lod,
+        l = (x - e.x) ** 2 + (y - e.y) ** 2 + (z - e.z) ** 2 < d * d ? 0 : 1,
+        m = this.each[l];
+      if (m.k >= m.userData.max) return null;
+      this.o = m.k++ * 4;
+      return this.buf[l];
+    }
+    end() {
+      for (const m of this.each) m.end();
+    }
+  }
 
   /* ---------- extra solids ---------- */
   Mesh.prototype.tris = function (P, idx) {
@@ -124,18 +153,19 @@
     return this.at(0, y + h + th * 0.55, 0, HALF).cyl(th * 0.75, th * 0.75, d + over * 1.7, 6);
   };
 
-  /* ---------- a person ---------- */
-  function personMesh() {
-    const M = new Mesh();
+  /* ---------- a person; far: the same one with fewer sides and no fine detail ---------- */
+  function personMesh(far) {
+    const M = new Mesh(far ? 0.5 : 1);
     M.color('#5b4330');
     for (const s of [-1, 1]) {
       M.part(s < 0 ? 6 : 7)
         .color('#4a3727')
         .at(s * 0.058, 0.17, 0)
-        .cyl(0.042, 0.036, 0.34, 6);
-      M.color('#33261c')
-        .at(s * 0.058, 0.02, 0.022)
-        .box(0.07, 0.05, 0.13);
+        .cyl(0.042, 0.036, 0.34, 6, 1);
+      if (!far)
+        M.color('#33261c')
+          .at(s * 0.058, 0.02, 0.022)
+          .box(0.07, 0.05, 0.13);
     }
     M.part(1)
       .color('#ffffff')
@@ -153,32 +183,27 @@
         ],
         10,
       );
-    M.part(19).color('#6b4a2b').at(0, 0.445, 0).cyl(0.135, 0.137, 0.035, 10);
+    M.part(19).color('#6b4a2b').at(0, 0.445, 0).cyl(0.135, 0.137, 0.035, 10, 1);
     for (const s of [-1, 1]) {
       M.part(s < 0 ? 4 : 5)
         .color('#ffffff')
         .at(s * 0.135, 0.52, 0, 0, 0, s * 0.1)
-        .cyl(0.043, 0.034, 0.24, 6);
-      M.part(s < 0 ? 24 : 25)
-        .color('#ffffff')
-        .at(s * 0.152, 0.375, 0)
-        .ball(0.034, 6, 5);
+        .cyl(0.043, 0.034, 0.24, 6, 1);
+      if (!far)
+        M.part(s < 0 ? 24 : 25)
+          .color('#ffffff')
+          .at(s * 0.152, 0.375, 0)
+          .ball(0.034, 6, 5);
     }
     M.part(2).color('#ffffff').at(0, 0.795, 0.005, 0, 0, 0, 1, 1.08, 1).ball(0.112, 12, 9);
-    M.at(0, 0.785, 0.114).ball(0.018, 5, 4);
-    M.part(18).color('#1c1512').at(-0.042, 0.805, 0.102).ball(0.0135, 5, 4);
-    M.at(0.042, 0.805, 0.102).ball(0.0135, 5, 4);
-    M.part(3).color('#ffffff').at(0, 0.822, -0.022, -0.35, 0, 0, 1.06, 0.98, 1.08);
-    {
-      const G = new T.SphereGeometry(0.116, 12, 7, 0, TAU, 0, 1.75);
-      M.add(G);
+    if (!far) {
+      M.at(0, 0.785, 0.114).ball(0.018, 5, 4);
+      M.part(18).color('#1c1512').at(-0.042, 0.805, 0.102).ball(0.0135, 5, 4);
+      M.at(0.042, 0.805, 0.102).ball(0.0135, 5, 4);
     }
-    M.part(8).color('#c9a560').at(0, 0.9, 0).cone(0.21, 0.11, 12);
-    M.part(9).color('#d8d2c2').at(0, 0.815, -0.02, -0.2, 0, 0, 1.18, 1.16, 1.2);
-    {
-      const G = new T.SphereGeometry(0.118, 12, 8, 0, TAU, 0, 1.9);
-      M.add(G);
-    } // straw hat, the Listener's hood
+    M.part(3).color('#ffffff').at(0, 0.822, -0.022, -0.35, 0, 0, 1.06, 0.98, 1.08).cap(0.116, 12, 7, 1.75);
+    M.part(8).color('#c9a560').at(0, 0.9, 0).cone(0.21, 0.11, 12); // straw hat, the Listener's hood
+    M.part(9).color('#d8d2c2').at(0, 0.815, -0.02, -0.2, 0, 0, 1.18, 1.16, 1.2).cap(0.118, 12, 8, 1.9);
     M.part(10).color('#a07a44').at(0, 0.5, -0.17).cyl(0.105, 0.08, 0.2, 9);
     M.color('#7f8f3c').at(0, 0.605, -0.17).ball(0.085, 7, 5); // a basket on the back
     M.part(11).color('#a9b9c4').at(0.155, 0.3, 0.07, 0, 0, 0, 0.32, 1.1, 0.6).ball(0.1, 7, 6);
@@ -190,16 +215,16 @@
       [0.18, 0.71],
       [0.15, 0.76],
     ])
-      M.at(x, y, 0, HALF).cyl(0.03, 0.03, 0.56, 6);
-    M.part(20).color('#7a5a38').at(0.155, 0.37, 0.2, HALF).cyl(0.014, 0.014, 0.62, 5);
+      M.at(x, y, 0, HALF).cyl(0.03, 0.03, 0.56, 6, far);
+    M.part(20).color('#7a5a38').at(0.155, 0.37, 0.2, HALF).cyl(0.014, 0.014, 0.62, 5, 1);
     M.color('#5e6468').at(0.155, 0.31, 0.49, 0).box(0.1, 0.13, 0.025); // hoe
-    M.part(21).color('#7a5a38').at(0.155, 0.37, 0.14, HALF).cyl(0.015, 0.015, 0.4, 5);
+    M.part(21).color('#7a5a38').at(0.155, 0.37, 0.14, HALF).cyl(0.015, 0.015, 0.4, 5, 1);
     M.color('#6f777c').at(0.155, 0.37, 0.32).box(0.03, 0.15, 0.08); // axe
-    M.part(22).color('#80603c').at(0.155, 0.37, 0.12, HALF).cyl(0.012, 0.012, 1.05, 5);
-    M.color('#8d969a').at(0.155, 0.37, 0.68, HALF).cone(0.028, 0.11, 5); // spear
-    M.part(23).color('#80603c').at(0.155, 0.48, 0.36, 0.95).cyl(0.008, 0.013, 0.95, 5);
-    M.color('#d8dde0').at(0.155, 0.5, 0.745).cyl(0.003, 0.003, 0.52, 3); // rod and line
-    M.part(16).color('#6a5136').at(0.155, 0.55, 0.06).cyl(0.016, 0.018, 1.15, 6);
+    M.part(22).color('#80603c').at(0.155, 0.37, 0.12, HALF).cyl(0.012, 0.012, 1.05, 5, 1);
+    M.color('#8d969a').at(0.155, 0.37, 0.68, HALF).cone(0.028, 0.11, 5, 1); // spear
+    M.part(23).color('#80603c').at(0.155, 0.48, 0.36, 0.95).cyl(0.008, 0.013, 0.95, 5, 1);
+    if (!far) M.color('#d8dde0').at(0.155, 0.5, 0.745).cyl(0.003, 0.003, 0.52, 3, 1); // rod and line
+    M.part(16).color('#6a5136').at(0.155, 0.55, 0.06).cyl(0.016, 0.018, 1.15, 6, 1);
     M.color('#d9b35a').at(0.155, 1.16, 0.06).ball(0.045, 7, 6);
     M.part(17).color('#3d3226').at(-0.165, 0.27, 0.06).box(0.05, 0.09, 0.05);
     return M;
@@ -323,8 +348,8 @@
   `;
 
   /* ---------- houses and what stands around them ---------- */
-  function hutMesh(v) {
-    const M = new Mesh(),
+  function hutMesh(v, far) {
+    const M = new Mesh(far ? 0.6 : 1),
       daub = ['#c9b48c', '#bfa77f', '#d2c1a0'][v],
       wood = '#5a4128',
       stone = '#7d766a';
@@ -337,7 +362,7 @@
       [0, 0.42],
       [0, -0.42],
     ])
-      M.at(x, -0.5, z).cyl(0.045, 0.055, 1.25, 6);
+      M.at(x, -0.5, z).cyl(0.045, 0.055, 1.25, 6, 1);
     M.color('#6b5135').at(0, 0.02, 0).box(1.62, 0.06, 1.28);
     M.at(0.18, -0.27, 0.82, -0.62).box(0.3, 0.04, 0.78);
     if (v === 0) {
@@ -346,7 +371,7 @@
       M.color(wood);
       for (let k = 0; k < 7; k++) {
         const a = ((k + 0.5) / 7) * TAU;
-        M.at(Math.sin(a) * 0.575, 0.37, Math.cos(a) * 0.575).cyl(0.03, 0.035, 0.58, 5);
+        M.at(Math.sin(a) * 0.575, 0.37, Math.cos(a) * 0.575).cyl(0.03, 0.035, 0.58, 5, 1);
       }
       M.part(2).color('#a98a52').at(0, 0.98, 0).cone(0.98, 0.86, 16);
       M.color('#8f7341').at(0, 1.33, 0).cone(0.3, 0.32, 10);
@@ -362,6 +387,7 @@
       for (const x of [-0.71, -0.24, 0.24, 0.71]) for (const z of [-0.47, 0.47]) M.at(x, 0.39, z).box(0.06, 0.6, 0.06);
       for (const z of [-0.475, 0.475]) {
         M.at(0, 0.66, z).box(1.5, 0.06, 0.05);
+        if (far) continue;
         M.at(-0.475, 0.39, z, 0, 0, 0.75).box(0.05, 0.56, 0.04);
         M.at(0.475, 0.39, z, 0, 0, -0.75).box(0.05, 0.56, 0.04);
       }
@@ -413,20 +439,22 @@
       M.at(0.78, 0.14, 0.34).cyl(0.12, 0.105, 0.28, 9);
       M.color('#54402a').at(0.78, 0.22, 0.34).cyl(0.124, 0.124, 0.03, 9);
     } else if (v === 1) {
-      for (const [y, x] of [
-        [0.05, -0.1],
-        [0.05, 0],
-        [0.05, 0.1],
-        [0.13, -0.05],
-        [0.13, 0.05],
-        [0.21, 0],
-      ])
+      for (const [y, x] of far
+        ? []
+        : [
+            [0.05, -0.1],
+            [0.05, 0],
+            [0.05, 0.1],
+            [0.13, -0.05],
+            [0.13, 0.05],
+            [0.21, 0],
+          ])
         M.at(-0.94, y + 0.02, x * 1.05, 0, 0, HALF).cyl(0.045, 0.045, 0.34, 6);
     } else {
       for (const x of [-0.32, 0.32]) M.at(-0.82, 0.3, x).cyl(0.022, 0.025, 0.64, 5);
       M.at(-0.82, 0.58, 0, HALF).cyl(0.014, 0.014, 0.72, 4);
       M.color('#a9b2b5');
-      for (const x of [-0.2, -0.07, 0.06, 0.19]) M.at(-0.82, 0.47, x, 0, 0, 0, 0.35, 1, 0.7).ball(0.075, 5, 5);
+      for (const x of far ? [] : [-0.2, -0.07, 0.06, 0.19]) M.at(-0.82, 0.47, x, 0, 0, 0, 0.35, 1, 0.7).ball(0.075, 5, 5);
     }
     M.part(6)
       .color('#ffffff')
@@ -439,10 +467,10 @@
       [-0.86, 0.72],
       [0.86, 0.72],
     ])
-      M.at(x, 0.75, z).cyl(0.028, 0.03, 1.6, 5);
+      M.at(x, 0.75, z).cyl(0.028, 0.03, 1.6, 5, 1);
     for (const y of [0.62, 1.2]) {
-      for (const z of [-0.72, 0.72]) M.at(0, y, z, 0, 0, HALF).cyl(0.022, 0.022, 1.86, 5);
-      for (const x of [-0.86, 0.86]) M.at(x, y, 0, HALF).cyl(0.022, 0.022, 1.56, 5);
+      for (const z of [-0.72, 0.72]) M.at(0, y, z, 0, 0, HALF).cyl(0.022, 0.022, 1.86, 5, 1);
+      for (const x of [-0.86, 0.86]) M.at(x, y, 0, HALF).cyl(0.022, 0.022, 1.56, 5, 1);
     }
     return M;
   }
@@ -748,22 +776,24 @@
   }
 
   /* ---------- animals ---------- */
-  function deerMesh() {
-    const M = new Mesh();
+  function deerMesh(far) {
+    const M = new Mesh(far ? 0.55 : 1);
     M.part(1).color('#fff').at(0, 0.52, 0, 0, 0, 0, 0.72, 0.8, 1.35).ball(0.23, 10, 8);
-    M.at(0, 0.7, 0.32, 0.75).cyl(0.065, 0.1, 0.34, 7);
+    M.at(0, 0.7, 0.32, 0.75).cyl(0.065, 0.1, 0.34, 7, 1);
     M.part(2).at(0, 0.87, 0.46, 0.35, 0, 0, 0.75, 0.8, 1.35).ball(0.095, 8, 6);
-    M.color('#2a1c12').at(0, 0.845, 0.585).ball(0.026, 5, 4);
+    if (!far) M.color('#2a1c12').at(0, 0.845, 0.585).ball(0.026, 5, 4);
     M.part(9).color('#d9ccb2').at(0, 0.55, -0.31).ball(0.055, 6, 5);
     M.part(2).color('#fff');
     for (const s of [-1, 1]) {
-      M.at(s * 0.09, 0.95, 0.4, 0, 0, s * -0.9, 0.5, 1, 0.3).cone(0.045, 0.14, 5);
+      if (!far) M.at(s * 0.09, 0.95, 0.4, 0, 0, s * -0.9, 0.5, 1, 0.3).cone(0.045, 0.14, 5);
       M.part(8)
         .color('#6d5337')
         .at(s * 0.07, 1.06, 0.38, -0.25, 0, s * -0.35)
-        .cyl(0.012, 0.018, 0.3, 4);
-      M.at(s * 0.145, 1.18, 0.42, 0.5, 0, s * -0.7).cyl(0.008, 0.012, 0.18, 4);
-      M.at(s * 0.1, 1.08, 0.44, 0.9, 0, 0).cyl(0.008, 0.012, 0.14, 4);
+        .cyl(0.012, 0.018, 0.3, 4, 1);
+      if (!far) {
+        M.at(s * 0.145, 1.18, 0.42, 0.5, 0, s * -0.7).cyl(0.008, 0.012, 0.18, 4);
+        M.at(s * 0.1, 1.08, 0.44, 0.9, 0, 0).cyl(0.008, 0.012, 0.14, 4);
+      }
       M.part(2).color('#fff');
     }
     for (const [k, x, z] of [
@@ -772,7 +802,7 @@
       [6, -0.08, -0.22],
       [7, 0.08, -0.22],
     ]) {
-      M.part(k).color('#8a7a68').at(x, 0.22, z).cyl(0.034, 0.02, 0.46, 5);
+      M.part(k).color('#8a7a68').at(x, 0.22, z).cyl(0.034, 0.02, 0.46, 5, 1);
     }
     return M;
   }
@@ -794,14 +824,14 @@
     q.y += abs(s) * run * .09;
     q *= iQ.x * iC.z * .82 * uBig;
   `;
-  function foxMesh() {
-    const M = new Mesh();
+  function foxMesh(far) {
+    const M = new Mesh(far ? 0.55 : 1);
     M.part(1).color('#fff').at(0, 0.27, 0, 0, 0, 0, 0.7, 0.8, 1.6).ball(0.13, 9, 7);
     M.part(2).at(0, 0.38, 0.25, 0, 0, 0, 0.9, 0.85, 1.1).ball(0.09, 8, 6);
     M.at(0, 0.355, 0.35, HALF).cone(0.045, 0.12, 6);
-    M.color('#17110d').at(0, 0.355, 0.41).ball(0.016, 4, 4);
+    if (!far) M.color('#17110d').at(0, 0.355, 0.41).ball(0.016, 4, 4);
     M.color('#fff');
-    for (const s of [-1, 1]) M.at(s * 0.055, 0.475, 0.23).cone(0.032, 0.09, 4);
+    if (!far) for (const s of [-1, 1]) M.at(s * 0.055, 0.475, 0.23).cone(0.032, 0.09, 4);
     M.part(9).at(0, 0.3, -0.36, 1.25, 0, 0, 1, 1.5, 1).ball(0.085, 7, 6);
     M.color('#eee4d2').at(0, 0.345, -0.49).ball(0.05, 6, 5);
     for (const [k, x, z] of [
@@ -810,7 +840,7 @@
       [6, -0.05, -0.13],
       [7, 0.05, -0.13],
     ])
-      M.part(k).color('#2b1c13').at(x, 0.11, z).cyl(0.021, 0.016, 0.24, 5);
+      M.part(k).color('#2b1c13').at(x, 0.11, z).cyl(0.021, 0.016, 0.24, 5, 1);
     return M;
   }
   const FOX = /* glsl */ `
@@ -1225,6 +1255,7 @@
       DYES,
       face,
       solid,
+      Levels,
       OVER,
       personMesh,
       PERSON,
