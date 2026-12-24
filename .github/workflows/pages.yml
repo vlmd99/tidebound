@@ -1,0 +1,40 @@
+# Every push to main puts the game online at https://vlmd99.github.io/tidebound/
+name: Put the game online
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  online:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Stop here if a script can't be read
+        run: find src tests -name '*.js' -print0 | xargs -0 -n1 node --check
+      # Browsers keep files for a while. New addresses mean that nobody plays half of an old version.
+      - name: Give every file a new address
+        run: |
+          mkdir site
+          cp -r index.html style.css src docs site/
+          sed -i -E "s#(src|href)=\"(style\.css|src/[^\"]+)\"#\1=\"\2?v=${GITHUB_SHA::8}\"#g" site/index.html
+          test "$(grep -c "?v=" site/index.html)" -gt 20
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
