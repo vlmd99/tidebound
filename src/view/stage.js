@@ -42,6 +42,7 @@
       this.units = [];
       this.fires = [];
       this.burn = [];
+      this.lava = [];
       this.rings = [];
       this.floor = 0;
       this.people = two(
@@ -862,17 +863,20 @@
       return [(W[i] - 128) / 96, (W[i + 1] - 128) / 96];
     }
     /* Burning cells, picked out of the ground bytes when they arrive. */
-    setGround(m) {
+    *setGround(m) {
       const f = m.g2,
         l = m.g3,
-        B = this.burn,
-        V = this.lava || (this.lava = []);
-      B.length = 0;
-      V.length = 0;
-      for (let i = 0, o = 0; i < NN; i++, o += 4) {
-        if (f[o] > 24) B.push(i % N, (i / N) | 0, f[o] / 255);
-        if (l[o + 1] > 40 && i & 1) V.push(i % N, (i / N) | 0, l[o + 1] / 255);
+        B = [],
+        V = [];
+      for (let z = 0, i = 0, o = 0; z < N; z++) {
+        for (let x = 0; x < N; x++, i++, o += 4) {
+          if (f[o] > 24) B.push(x, z, f[o] / 255);
+          if (l[o + 1] > 40 && i & 1) V.push(x, z, l[o + 1] / 255);
+        }
+        if (z % 64 === 63) yield;
       }
+      this.burn = B;
+      this.lava = V;
       this.setProps();
     }
     blaze(dt) {
@@ -934,7 +938,7 @@
       }
       this.flames.k = n;
       this.flames.end();
-      const V = this.lava || [];
+      const V = this.lava;
       for (let q = 0; q < 3 && V.length; q++)
         if (Math.random() < dt * 12) {
           const k = (((Math.random() * V.length) / 3) | 0) * 3;
@@ -1190,7 +1194,7 @@
       const B = this.burn,
         s1 = Math.max(1, (B.length / 3 / 160) | 0) * 3;
       for (let k = 0; k < B.length; k += s1) sp(B[k], B[k + 1], 9, B[k + 2] * 0.7);
-      const V = this.lava || [],
+      const V = this.lava,
         s2 = Math.max(1, (V.length / 3 / 160) | 0) * 3;
       for (let k = 0; k < V.length; k += s2) sp(V[k], V[k + 1], 8, V[k + 2] * 0.6);
       if (this.sky.beamT > 0) sp(this.sky.beam.position.x, this.sky.beam.position.z, 14, 1.4);

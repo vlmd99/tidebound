@@ -1,6 +1,6 @@
 {
   "name": "tidebound",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "private": true,
   "description": "A god game in the browser where you are the weather",
   "scripts": {

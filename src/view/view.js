@@ -38,6 +38,7 @@
       this.ash = 0;
       this.peer = 1;
       this.peerA = 0;
+      this.todo = [];
       this.resize();
     }
     setTier(t, size) {
@@ -68,7 +69,8 @@
     }
     init(m) {
       this.stage.init(m);
-      this.isInit = 1;
+      this.isInit = this.isNew = 1;
+      this.todo.length = 0;
       this.snap = null;
       U.uLine.value = m.line;
     }
@@ -266,6 +268,7 @@
       this.t += dt;
       U.uTime.value = (U.uTime.value + dt) % 3600;
       for (const s of a === b ? [b] : [a, b]) if (s !== this.sa && s !== this.sb) this.arrive(s);
+      this.chores(dt * 70);
       this.sa = a;
       this.sb = b;
       const lerp = (p, q) => p + (q - p) * k;
@@ -313,13 +316,29 @@
       this.gfx.render(this.cam, this.sky, this.cam.position.distanceTo(this.focusV), L.dist);
       this.frames = (this.frames || 0) + 1;
     }
+    /* New data from the world. Taking it all in at once would hold up a frame, so it becomes chores. */
     arrive(s) {
-      if (s.H) this.land.setH(s.H);
-      if (s.villages) this.land.yards(s.villages, s.huts, s.bells || []);
+      const { land, stage, todo } = this,
+        add = (kind, work) => {
+          if (todo.some(q => q.kind === kind)) this.chores(1e6);
+          todo.push({ kind, work });
+        };
+      if (s.villages) land.yards(s.villages, s.huts, s.bells || []);
+      if (s.H) add('heights', land.setH(s.H));
       if (s.g1) {
-        this.land.setGround(s);
-        this.stage.setGround(s);
+        add('ground', land.setGround(s));
+        add('fires', stage.setGround(s));
       }
+      if (s.H && this.isNew) {
+        this.isNew = 0;
+        this.chores(1e6);
+      }
+    }
+    /* A little of the waiting work in every frame, for at most this many milliseconds. */
+    chores(ms) {
+      const q = this.todo,
+        end = performance.now() + ms;
+      while (q.length && performance.now() < end) if (q[0].work.next().done) q.shift();
     }
     setAir(a, b, k) {
       const t = this.air;

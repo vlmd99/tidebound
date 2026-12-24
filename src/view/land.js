@@ -563,6 +563,13 @@
   `;
 
   /* ---------- trees ---------- */
+  // Two thirds of a leaf picture is empty, and empty costs time too: outlines that hold the leaves of each of the four
+  const CUT = [
+    [0.4, 0.99, 1, 0.9, 0.87, 0.18, 0.5, 0, 0.15, 0.16, 0, 0.57],
+    [0, 1, 0.93, 1, 1, 0.58, 0.6, 0.04, 0.25, 0.21, 0.06, 0.52],
+    [0.1, 0.67, 0.41, 0.84, 1, 0.65, 1, 0.34, 0.47, 0.16, 0, 0.46],
+    [0, 0.65, 0.32, 0.92, 0.83, 0.92, 0.95, 0.36, 0.6, 0, 0, 0.3],
+  ];
   function treeGeo(kind, lod) {
     // kind: 1 broadleaf, 2 pine, 3 mangrove, 4 palm, 5 blossom. lod: 0 close by, 1 further off, 2 far away
     const R = rng(kind * 31 + 5),
@@ -571,20 +578,18 @@
       Q = [],
       K = [],
       I = [];
-    const quad = (c, ax, ay, n, sheet, sway, shade) => {
-      const b = P.length / 3;
-      for (const [s, t] of [
-        [-1, -1],
-        [1, -1],
-        [1, 1],
-        [-1, 1],
-      ]) {
+    const card = (c, ax, ay, n, sheet, sway, shade) => {
+      const b = P.length / 3,
+        edge = lod < 2 ? CUT[sheet] : [0, 0, 1, 0, 1, 1, 0, 1];
+      for (let i = 0; i < edge.length; i += 2) {
+        const s = edge[i] * 2 - 1,
+          t = edge[i + 1] * 2 - 1;
         P.push(c[0] + ax[0] * s + ay[0] * t, c[1] + ax[1] * s + ay[1] * t, c[2] + ax[2] * s + ay[2] * t);
         Nn.push(...n);
-        Q.push((sheet + s * 0.5 + 0.5) / 4, t * 0.5 + 0.5);
+        Q.push((sheet + edge[i]) / 4, edge[i + 1]);
         K.push(1, sway, shade);
+        if (i > 2) I.push(b, b + i / 2 - 1, b + i / 2);
       }
-      I.push(b, b + 1, b + 2, b, b + 2, b + 3);
     };
     const norm = v => {
         const l = Math.hypot(...v) || 1;
@@ -624,7 +629,7 @@
             u0 = norm(cross(f, [Math.cos(t), Math.sin(t) * 0.3, Math.sin(t)])),
             v0 = cross(f, u0),
             s = size * (0.75 + R() * 0.5);
-          quad(
+          card(
             o,
             u0.map(e => e * s),
             v0.map(e => e * s),
@@ -664,7 +669,7 @@
             o = [d[0] * r * 0.5, y - r * 0.16, d[2] * r * 0.5],
             ay = norm([d[0], -0.42, d[2]]).map(q => q * r * 0.62 * wide),
             ax = [-d[2] * r * 0.6 * wide, 0, d[0] * r * 0.6 * wide];
-          quad(
+          card(
             o,
             ax,
             ay.map(q => -q),
@@ -675,8 +680,8 @@
           );
         }
       }
-      quad([0, 2.66, 0], [0.17, 0, 0], [0, -0.3, 0], [0, 1, 0.3], 1, 0.6, 1);
-      if (lod < 2) quad([0, 2.66, 0], [0, 0, 0.17], [0, -0.3, 0], [0.3, 1, 0], 1, 0.6, 1);
+      card([0, 2.66, 0], [0.17, 0, 0], [0, -0.3, 0], [0, 1, 0.3], 1, 0.6, 1);
+      if (lod < 2) card([0, 2.66, 0], [0, 0, 0.17], [0, -0.3, 0], [0.3, 1, 0], 1, 0.6, 1);
     } else if (kind === 3) {
       const legs = [6, 3, 0][lod];
       for (let k = 0; k < legs; k++) {
@@ -699,7 +704,7 @@
           dr = 0.2 + R() * 0.5,
           ax = norm([d[0], 0.34 - dr, d[2]]).map(q => q * 0.58),
           s = [-d[2] * 0.3, 0.04, d[0] * 0.3];
-        quad(
+        card(
           [bend[0] + ax[0] * 0.92, 2.3 + ax[1] * 0.92 + 0.05, bend[2] + ax[2] * 0.92],
           ax,
           s,
@@ -810,15 +815,6 @@
     uniform sampler2D tLeaf;
     void main() {
       float a = 1., sh = 1., gone = 0., s, seed = ign(gl_FragCoord.xy);
-      if (uPeer.w > .01) {
-        // trees standing between you and what you are looking at step aside
-        vec3 ax = uPeer.xyz - uCam, o = vW - uCam;
-        float L = length(ax);
-        ax /= L;
-        float t = dot(o, ax), side = length(o - ax * t) / max(t, .1);
-        gone = uPeer.w * max(smoothstep(.95, .87, t / L) * smoothstep(.2, .14, side), smoothstep(5., 2.5, t));
-        if (gone > .97) discard;
-      }
       vec4 t = texture(tLeaf, vUv);
       if (vK.x > .5) {
     #ifdef SOFT
@@ -829,6 +825,15 @@
         if (t.a < .42) discard;
     #endif
         sh = t.r / max(t.a, .01);
+      }
+      if (uPeer.w > .01) {
+        // trees standing between you and what you are looking at step aside
+        vec3 ax = uPeer.xyz - uCam, o = vW - uCam;
+        float L = length(ax);
+        ax /= L;
+        float d = dot(o, ax), side = length(o - ax * d) / max(d, .1);
+        gone = uPeer.w * max(smoothstep(.95, .87, d / L) * smoothstep(.2, .14, side), smoothstep(5., 2.5, d));
+        if (gone > .97) discard;
       }
       if (gone > .02) {
     #ifdef SOFT
@@ -862,6 +867,7 @@
       this.gfx = gfx;
       this.H = new Float32Array(NN);
       this.S = new Float32Array(NN);
+      this.spare = [new Float32Array(NN), new Float32Array(NN)];
       this.tH = tex(this.H, N, N, { format: T.RedFormat, type: T.FloatType, near: 1, clamp: 1 });
       this.bakeT = new T.WebGLRenderTarget(N * 2, N * 2, {
         type: T.HalfFloatType,
@@ -1010,7 +1016,8 @@
           return mesh;
         });
       });
-      this.list = Array.from({ length: NC * NC }, () => []);
+      [this.list, this.fresh] = [0, 1].map(() => Array.from({ length: NC * NC }, () => []));
+      this.queue = { row: new Int16Array(150), next: new Int16Array(8000), wait: new Int16Array(16000) };
       this.yard = new Uint8Array(NN);
       this.tcount = 0;
     }
@@ -1037,35 +1044,42 @@
         return new T.ShaderMaterial({ uniforms, defines, vertexShader, fragmentShader, side, alphaToCoverage: on });
       });
     }
-    /* New heights from the simulation. */
-    setH(H) {
+    /* New heights from the simulation, smoothed the way the shader smooths them, so that feet touch the ground. This and
+       setGround stop after every few rows (see chores in view.js), and what they made is used only once it is complete. */
+    *setH(H) {
+      const [A, B] = this.spare,
+        lo = new Float32Array(NC * NC).fill(99),
+        hi = new Float32Array(NC * NC).fill(-99),
+        k0 = 0.8672,
+        k1 = 0.0781,
+        k2 = -0.0117;
+      for (let z = 0; z < N; z++) {
+        for (let x = 0, i = z * N; x < N; x++, i++)
+          A[i] = x < 2 || x > N - 3 ? H[i] : H[i] * k0 + (H[i - 1] + H[i + 1]) * k1 + (H[i - 2] + H[i + 2]) * k2;
+        if (z % 32 === 31) yield;
+      }
+      for (let z = 0; z < N; z++) {
+        for (let x = 0, i = z * N; x < N; x++, i++)
+          B[i] = z < 2 || z > N - 3 ? A[i] : A[i] * k0 + (A[i - N] + A[i + N]) * k1 + (A[i - 2 * N] + A[i + 2 * N]) * k2;
+        if (z % 32 === 31) yield;
+      }
+      for (let cz = 0, c = 0; cz < NC; cz++) {
+        for (let cx = 0; cx < NC; cx++, c++)
+          for (let z = cz * CH; z <= Math.min(N - 1, cz * CH + CH); z += 2)
+            for (let x = cx * CH; x <= Math.min(N - 1, cx * CH + CH); x += 2) {
+              const h = B[z * N + x];
+              if (h < lo[c]) lo[c] = h;
+              if (h > hi[c]) hi[c] = h;
+            }
+        if (cz % 2) yield;
+      }
+      this.spare[1] = this.S;
+      this.S = B;
+      this.lo = lo;
+      this.hi = hi;
       this.H.set(H);
       this.tH.needsUpdate = true;
       this.bake = 1;
-      const S = this.S,
-        B = this.tmp || (this.tmp = new Float32Array(NN)),
-        k0 = 0.8672,
-        k1 = 0.0781,
-        k2 = -0.0117; // the same smoothing the shader applies, so that feet touch the ground
-      for (let z = 0; z < N; z++)
-        for (let x = 0, i = z * N; x < N; x++, i++)
-          B[i] = x < 2 || x > N - 3 ? H[i] : H[i] * k0 + (H[i - 1] + H[i + 1]) * k1 + (H[i - 2] + H[i + 2]) * k2;
-      for (let z = 0; z < N; z++)
-        for (let x = 0, i = z * N; x < N; x++, i++)
-          S[i] = z < 2 || z > N - 3 ? B[i] : B[i] * k0 + (B[i - N] + B[i + N]) * k1 + (B[i - 2 * N] + B[i + 2 * N]) * k2;
-      for (let cz = 0; cz < NC; cz++)
-        for (let cx = 0; cx < NC; cx++) {
-          let lo = 99,
-            hi = -99;
-          for (let z = cz * CH; z <= Math.min(N - 1, cz * CH + CH); z += 2)
-            for (let x = cx * CH; x <= Math.min(N - 1, cx * CH + CH); x += 2) {
-              const h = S[z * N + x];
-              if (h < lo) lo = h;
-              if (h > hi) hi = h;
-            }
-          this.lo[cz * NC + cx] = lo;
-          this.hi[cz * NC + cx] = hi;
-        }
     }
     hAt(x, z) {
       x = clamp(x, 0, N - 1.001);
@@ -1078,7 +1092,8 @@
         S = this.S;
       return (S[i] * (1 - a) + S[i + 1] * a) * (1 - b) + (S[i + N] * (1 - a) + S[i + N + 1] * a) * b;
     }
-    setGround(m) {
+    /* Plants, snow, fields, fire and the like. */
+    *setGround(m) {
       [m.g1, m.g2, m.g3].forEach((d, i) => {
         this.g[i].image.data = d;
         this.g[i].needsUpdate = true;
@@ -1086,7 +1101,8 @@
       this.g1 = m.g1;
       this.g2 = m.g2;
       this.g3 = m.g3;
-      this.plant();
+      yield;
+      yield* this.plant();
     }
     /* Two water states and how far between them we are. */
     setWater(a, b, k) {
@@ -1150,15 +1166,15 @@
       for (const [, x, z, , v] of huts) if (v) keep(x, z, 1.6);
       for (const [x, z, place] of bells) if (place === 'home') keep(x, z, 1.6);
     }
-    plant() {
+    *plant() {
       // one tree per wooded cell, always the same tree
-      const L = this.list,
+      const L = this.fresh,
         Y = this.yard,
         a = this.g1,
         c = this.g3;
       let n = 0;
       for (const l of L) l.length = 0;
-      for (let z = 2, h = 0; z < N - 2; z++)
+      for (let z = 2, h = 0; z < N - 2; z++) {
         for (let i = z * N + 2, e = z * N + N - 2; i < e; i++) {
           const W = a[i * 4 + 1];
           if (W < 18 || Y[i]) continue;
@@ -1178,6 +1194,10 @@
           );
           n++;
         }
+        if (z % 32 === 31) yield;
+      }
+      this.fresh = this.list;
+      this.list = L;
       this.tcount = n;
       this.dirty = 1;
     }
@@ -1231,7 +1251,20 @@
         near = (34 * q) ** 2,
         mid = (82 * q) ** 2,
         F = this.gfx.sides;
-      vis.sort((a, b) => a[1] - b[1]); // nearest first, so that they hide the rest
+      const { row, next, wait } = this.queue,
+        put = (k, l, x, z, size, seed) => {
+          const j = cnt[k][l];
+          if (j >= this.tr[k][l].userData.max) return;
+          const a = buf[k][l][0],
+            o = j * 4;
+          a[o] = x;
+          a[o + 1] = z;
+          a[o + 2] = size;
+          a[o + 3] = seed;
+          cnt[k][l]++;
+        };
+      let w = 0;
+      row.fill(-1);
       for (const [c, dd, see] of vis) {
         const L = this.list[c];
         if (!L.length || (!see && dd > 45)) continue;
@@ -1242,24 +1275,26 @@
           let out = false;
           for (let e = 0; e < 4 && !out; e++) out = F[e][0] * x + F[e][1] * y + F[e][2] * z + F[e][3] < -5; // 5: its shadow may reach in
           if (out) continue;
-          const k = L[i],
-            ex = x - P.x,
+          const ex = x - P.x,
             ez = z - P.z,
             ey = P.y - 4,
-            d2 = ex * ex + ez * ez + ey * ey,
-            l = d2 < near ? 0 : d2 < mid ? 1 : 2,
-            m = this.tr[k][l],
-            j = cnt[k][l];
-          if (j >= m.userData.max) continue;
-          const a = buf[k][l][0],
-            o = j * 4;
-          a[o] = x;
-          a[o + 1] = z;
-          a[o + 2] = L[i + 3];
-          a[o + 3] = L[i + 4];
-          cnt[k][l]++;
+            d2 = ex * ex + ez * ez + ey * ey;
+          if (d2 < mid && w < next.length) {
+            // the nearer ones line up by distance, so that what is in front is drawn first and hides the rest
+            const r = Math.min(row.length - 1, Math.sqrt(d2) | 0);
+            wait[w] = c;
+            wait[w + next.length] = i;
+            next[w] = row[r];
+            row[r] = w++;
+          } else put(L[i], 2, x, z, L[i + 3], L[i + 4]);
         }
       }
+      for (let r = 0; r < row.length; r++)
+        for (let j = row[r]; j >= 0; j = next[j]) {
+          const L = this.list[wait[j]],
+            i = wait[j + next.length];
+          put(L[i], r * r < near ? 0 : 1, L[i + 1], L[i + 2], L[i + 3], L[i + 4]);
+        }
       this.tr.forEach((k, i) =>
         k.forEach((m, l) => {
           m.k = cnt[i][l];
